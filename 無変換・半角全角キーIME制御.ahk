@@ -1,10 +1,15 @@
 #Requires AutoHotkey v2.0+
 #SingleInstance Force
 #UseHook
-#Include "lib\UIAv2.ahk"
+
+global ImeControlLogPath := A_ScriptDir "\logs\無変換・半角全角キーIME制御.log"
+OnError LogImeControlError
+OnExit LogImeControlExit
+WriteImeControlLog("START", "ahk=" A_AhkVersion " bits=" (A_PtrSize * 8) " script=" A_ScriptFullPath " uia=disabled")
 
 global MuhanPending := false
 global MuhanPendingHwnd := 0
+global MuhanActionId := 0
 global ImeTextInputCount := 0
 global ImeTextInputHwnd := 0
 global ImeCancelDepth := 0
@@ -29,29 +34,22 @@ physicalKeyMonitor.Start()
     if IME_GetOpenStatus(hwnd) {
         cancelled := CancelImeComposition(hwnd)
         if !cancelled || IsChromiumWindow(hwnd) {
-            ; 打鍵追跡で確信できる場合はUIA(重いクロスプロセスCOM)を回避し、無情報時のみUIAへフォールバック
-            if HasLikelyImeText(hwnd)
-                compositionState := GetImeCancelDepth(hwnd)
-            else
-                compositionState := GetImeCompositionState()
-            if compositionState >= 1 {
-                SendEvent "{Esc}"
-                Sleep 20
-            }
-            if compositionState >= 2 {
-                SendEvent "{Esc}"
-                Sleep 20
-            }
-            if compositionState >= 3 {
+            ; UIAは使用しない。追跡情報がない場合はEscを送らず、IMMでの取消とIME OFFに任せる。
+            compositionState := GetImeCancelDepth(hwnd)
+            Loop compositionState {
+                if !WinActive("ahk_id " hwnd)
+                    return
                 SendEvent "{Esc}"
                 Sleep 20
             }
         }
         ClearImeTextInput()
-        IME_SetOpenStatus(hwnd, 0)
+        if WinActive("ahk_id " hwnd)
+            IME_SetOpenStatus(hwnd, 0)
     } else {
         ClearImeTextInput()
-        IME_SetOpenStatus(hwnd, 1)
+        if WinActive("ahk_id " hwnd)
+            IME_SetOpenStatus(hwnd, 1)
     }
 }
 #HotIf
@@ -69,6 +67,9 @@ ClearInputPending() {
 ClearMuhanPending() {
     global MuhanPending := false
     global MuhanPendingHwnd := 0
+    global MuhanActionId
+    ; 既に予約・実行中の遅延処理も無効化する。
+    MuhanActionId++
 }
 
 OnPhysicalKeyDown(inputHook, virtualKey, scanCode) {
@@ -218,44 +219,17 @@ GetFocusedHwnd(fallbackHwnd) {
     return fallbackHwnd
 }
 
-GetImeCompositionState() {
-    try currentElement := UIA.GetFocusedElement()
-    catch
-        return -1
-
-    queried := false
-    Loop 7 {
-        try {
-            textEditPattern := currentElement.TextEditPattern
-            try {
-                conversionRange := textEditPattern.GetConversionTarget()
-                conversionText := conversionRange.GetText(-1)
-                queried := true
-                if conversionText != ""
-                    return 2
-            }
-            try {
-                compositionRange := textEditPattern.GetActiveComposition()
-                compositionText := compositionRange.GetText(-1)
-                queried := true
-                if compositionText != ""
-                    return 1
-            }
-        }
-        try currentElement := currentElement.Parent
-        catch
-            break
-    }
-    return queried ? 0 : -1
-}
-
 HandleMuhanKey() {
-    global MuhanPending, MuhanPendingHwnd
+    global MuhanPending, MuhanPendingHwnd, MuhanActionId
     hwnd := WinExist("A")
+    isSecondPress := MuhanPending && MuhanPendingHwnd = hwnd
+    ClearMuhanPending()
+    actionId := MuhanActionId
+    if !hwnd
+        return
 
-    if MuhanPending && MuhanPendingHwnd = hwnd {
-        ClearMuhanPending()
-        SetTimer ConfirmCompositionAndDisableIme, -1
+    if isSecondPress {
+        SetTimer ConfirmCompositionAndDisableIme.Bind(hwnd, actionId), -1
         return
     }
 
@@ -264,19 +238,67 @@ HandleMuhanKey() {
     SendEvent "{vk1Dsc07B down}"
     Sleep 30
     SendEvent "{vk1Dsc07B up}"
-    SetTimer ConvertCompositionToHalfwidthAlnum, -1
+    if IsMuhanActionCurrent(hwnd, actionId)
+        SetTimer ConvertCompositionToHalfwidthAlnum.Bind(hwnd, actionId), -1
 }
 
-ConvertCompositionToHalfwidthAlnum() {
-    if !IME_GetOpenStatus(WinExist("A")) {
+IsMuhanActionCurrent(hwnd, actionId) {
+    global MuhanActionId
+    return hwnd && actionId = MuhanActionId && WinActive("ahk_id " hwnd)
+}
+
+ConvertCompositionToHalfwidthAlnum(hwnd, actionId) {
+    if !IsMuhanActionCurrent(hwnd, actionId)
+        return
+    imeOpen := IME_GetOpenStatus(hwnd)
+    ; IME問い合わせの待機中にもフォーカスや操作番号が変わりうる。
+    if !IsMuhanActionCurrent(hwnd, actionId)
+        return
+    if !imeOpen {
         ClearMuhanPending()
         return
     }
     SendEvent "{F10}"
 }
 
-ConfirmCompositionAndDisableIme() {
-    IME_SetOpenStatus(WinExist("A"), 0)
+ConfirmCompositionAndDisableIme(hwnd, actionId) {
+    if IsMuhanActionCurrent(hwnd, actionId)
+        IME_SetOpenStatus(hwnd, 0)
+}
+
+LogImeControlError(thrown, mode) {
+    details := "mode=" mode " type=" Type(thrown)
+    if thrown is Error {
+        details .= " message=" thrown.Message " file=" thrown.File " line=" thrown.Line
+            . " what=" thrown.What " extra=" thrown.Extra "`nstack:`n" thrown.Stack
+    }
+    WriteImeControlLog("ERROR", details)
+    ; ログを追加するだけで、既定のエラー表示・スレッド終了は変更しない。
+    return 0
+}
+
+LogImeControlExit(reason, code) {
+    WriteImeControlLog("EXIT", "reason=" reason " code=" code)
+    return 0
+}
+
+WriteImeControlLog(event, details) {
+    global ImeControlLogPath
+    static writing := false
+    if writing
+        return
+    writing := true
+    try {
+        DirCreate A_ScriptDir "\logs"
+        FileAppend FormatTime(, "yyyy-MM-dd HH:mm:ss") "." Format("{:03}", A_MSec)
+            . " pid=" DllCall("GetCurrentProcessId", "UInt") " " event " " details "`n"
+            , ImeControlLogPath, "UTF-8"
+    } catch Error as logError {
+        ; ログ先の書込み失敗を、常駐処理の未処理エラーにしない。
+        OutputDebug "IME control log failed: " logError.Message
+    } finally {
+        writing := false
+    }
 }
 
 IME_GetOpenStatus(hwnd, timeout := 200) {
