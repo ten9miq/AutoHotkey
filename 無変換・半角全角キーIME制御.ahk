@@ -8,10 +8,11 @@ OnExit LogImeControlExit
 WriteImeControlLog("START", "ahk=" A_AhkVersion " bits=" (A_PtrSize * 8) " script=" A_ScriptFullPath " uia=disabled")
 
 global MuhanPending := false
-global MuhanPendingHwnd := 0
+global MuhanPendingFocus := 0
 global MuhanActionId := 0
 global ImeTextInputCount := 0
 global ImeTextInputHwnd := 0
+global ImeBackspaceFocus := 0
 global ImeCancelDepth := 0
 global ImeStatusCacheHwnd := 0
 global ImeStatusCacheValue := 0
@@ -30,27 +31,29 @@ physicalKeyMonitor.Start()
 *sc029::{
     ClearMuhanPending()
     hwnd := WinExist("A")
+    if !hwnd
+        return
+    focus := GetFocusedHwnd(hwnd)
+    imeOpen := IME_GetOpenStatus(focus)
+    if !IsImeInputTargetCurrent(hwnd, focus)
+        return
 
-    if IME_GetOpenStatus(hwnd) {
-        cancelled := CancelImeComposition(hwnd)
+    if imeOpen {
+        cancelled := CancelImeComposition(focus)
         if !cancelled || IsChromiumWindow(hwnd) {
             ; UIAは使用しない。追跡情報がない場合はEscを送らず、IMMでの取消とIME OFFに任せる。
             compositionState := GetImeCancelDepth(hwnd)
             Loop compositionState {
-                if !WinActive("ahk_id " hwnd)
+                if !IsImeInputTargetCurrent(hwnd, focus)
                     return
                 SendEvent "{Esc}"
                 Sleep 20
             }
         }
-        ClearImeTextInput()
-        if WinActive("ahk_id " hwnd)
-            IME_SetOpenStatus(hwnd, 0)
-    } else {
-        ClearImeTextInput()
-        if WinActive("ahk_id " hwnd)
-            IME_SetOpenStatus(hwnd, 1)
     }
+    ClearImeTextInput()
+    if IsImeInputTargetCurrent(hwnd, focus)
+        IME_SetOpenStatus(focus, !imeOpen)
 }
 #HotIf
 
@@ -66,9 +69,9 @@ ClearInputPending() {
 
 ClearMuhanPending() {
     global MuhanPending := false
-    global MuhanPendingHwnd := 0
+    global MuhanPendingFocus := 0
     global MuhanActionId
-    ; 既に予約・実行中の遅延処理も無効化する。
+    ; IMEの応答を待っている無変換操作も無効にする。
     MuhanActionId++
 }
 
@@ -108,10 +111,10 @@ OnPhysicalKeyUp(inputHook, virtualKey, scanCode) {
 }
 
 TrackImeTextInput(hwnd, isRepeat := false) {
-    global ImeTextInputCount, ImeTextInputHwnd, ImeCancelDepth
+    global ImeTextInputCount, ImeTextInputHwnd, ImeCancelDepth, ImeBackspaceFocus
     ; リピート中は同一ウィンドウのIME状態が不変なのでクロスプロセス問い合わせを省く
     if !(isRepeat && ImeTextInputHwnd = hwnd && ImeTextInputCount > 0) {
-        if !IME_GetOpenStatusCached(hwnd)
+        if !IME_GetOpenStatusCached(GetFocusedHwnd(hwnd))
             return
     }
     if ImeTextInputHwnd != hwnd {
@@ -120,11 +123,13 @@ TrackImeTextInput(hwnd, isRepeat := false) {
     }
     ImeTextInputCount++
     ImeCancelDepth := 1
+    ImeBackspaceFocus := 0
 }
 
 DecrementImeTextInput(hwnd) {
-    global ImeTextInputCount, ImeTextInputHwnd, ImeCancelDepth
+    global ImeTextInputCount, ImeTextInputHwnd, ImeCancelDepth, ImeBackspaceFocus
     if ImeTextInputHwnd = hwnd && ImeTextInputCount > 0 {
+        ImeBackspaceFocus := GetFocusedHwnd(hwnd)
         ImeTextInputCount--
         if ImeTextInputCount = 0
             ImeCancelDepth := 0
@@ -156,6 +161,7 @@ GetImeCancelDepth(hwnd) {
 ClearImeTextInput() {
     global ImeTextInputCount := 0
     global ImeTextInputHwnd := 0
+    global ImeBackspaceFocus := 0
     global ImeCancelDepth := 0
 }
 
@@ -196,8 +202,7 @@ IsRemoteDesktopActive() {
         return false
     }
 
-CancelImeComposition(hwnd) {
-    focusHwnd := GetFocusedHwnd(hwnd)
+CancelImeComposition(focusHwnd) {
     himc := DllCall("imm32\ImmGetContext", "Ptr", focusHwnd, "Ptr")
     if !himc
         return false
@@ -219,51 +224,55 @@ GetFocusedHwnd(fallbackHwnd) {
     return fallbackHwnd
 }
 
+IsImeInputTargetCurrent(hwnd, focus) {
+    return WinActive("ahk_id " hwnd) && GetFocusedHwnd(hwnd) = focus
+}
+
 HandleMuhanKey() {
-    global MuhanPending, MuhanPendingHwnd, MuhanActionId
+    global MuhanPending, MuhanPendingFocus, MuhanActionId, ImeBackspaceFocus
     hwnd := WinExist("A")
-    isSecondPress := MuhanPending && MuhanPendingHwnd = hwnd
+    focus := GetFocusedHwnd(hwnd)
+    isSecondPress := MuhanPending && MuhanPendingFocus = focus
     ClearMuhanPending()
     actionId := MuhanActionId
-    if !hwnd
+    if !hwnd || !focus || !IME_GetOpenStatus(focus)
+        return
+    ; IME問い合わせの待機中に入力先や操作番号が変わることがある。
+    if !IsMuhanActionCurrent(hwnd, focus, actionId)
         return
 
-    if isSecondPress {
-        SetTimer ConfirmCompositionAndDisableIme.Bind(hwnd, actionId), -1
+    afterBackspace := ImeBackspaceFocus = focus
+    if isSecondPress || (!afterBackspace && !HasLikelyImeText(hwnd)) {
+        ClearImeTextInput()
+        IME_SetOpenStatus(focus, 0)
         return
+    }
+
+    if afterBackspace {
+        ; Backspaceは打鍵数と異なる単位で消すため、無変換がIMEをオフにするか確認する。
+        SendEvent "{vk1Dsc07B down}"
+        Sleep 30
+        SendEvent "{vk1Dsc07B up}"
+        if !IsMuhanActionCurrent(hwnd, focus, actionId)
+            return
+        imeOpen := IME_GetOpenStatus(focus)
+        if !IsMuhanActionCurrent(hwnd, focus, actionId)
+            return
+        if !imeOpen {
+            ClearImeTextInput()
+            return
+        }
+        ImeBackspaceFocus := 0
     }
 
     MuhanPending := true
-    MuhanPendingHwnd := hwnd
-    SendEvent "{vk1Dsc07B down}"
-    Sleep 30
-    SendEvent "{vk1Dsc07B up}"
-    if IsMuhanActionCurrent(hwnd, actionId)
-        SetTimer ConvertCompositionToHalfwidthAlnum.Bind(hwnd, actionId), -1
-}
-
-IsMuhanActionCurrent(hwnd, actionId) {
-    global MuhanActionId
-    return hwnd && actionId = MuhanActionId && WinActive("ahk_id " hwnd)
-}
-
-ConvertCompositionToHalfwidthAlnum(hwnd, actionId) {
-    if !IsMuhanActionCurrent(hwnd, actionId)
-        return
-    imeOpen := IME_GetOpenStatus(hwnd)
-    ; IME問い合わせの待機中にもフォーカスや操作番号が変わりうる。
-    if !IsMuhanActionCurrent(hwnd, actionId)
-        return
-    if !imeOpen {
-        ClearMuhanPending()
-        return
-    }
+    MuhanPendingFocus := focus
     SendEvent "{F10}"
 }
 
-ConfirmCompositionAndDisableIme(hwnd, actionId) {
-    if IsMuhanActionCurrent(hwnd, actionId)
-        IME_SetOpenStatus(hwnd, 0)
+IsMuhanActionCurrent(hwnd, focus, actionId) {
+    global MuhanActionId
+    return actionId = MuhanActionId && IsImeInputTargetCurrent(hwnd, focus)
 }
 
 LogImeControlError(thrown, mode) {
