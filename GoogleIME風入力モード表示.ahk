@@ -562,7 +562,7 @@ ResizeIndicatorWindow(guiWindow, dpi) {
         return
     DllCall "user32\SetWindowPos", "Ptr", hwnd, "Ptr", 0
         , "Int", 0, "Int", 0, "Int", IndicatorWidth, "Int", IndicatorHeight
-        , "UInt", 0x15
+        , "UInt", 0x16 ; SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE。現在位置を保ってサイズだけ変更。
     ApplyIndicatorWindowRegion(hwnd, dpi)
 }
 
