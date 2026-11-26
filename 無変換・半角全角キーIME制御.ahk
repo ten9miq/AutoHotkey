@@ -18,6 +18,7 @@ global ImeStatusCacheHwnd := 0
 global ImeStatusCacheValue := 0
 global ImeStatusCacheTick := 0
 global LastKeyDownVk := 0
+global RdpActiveCacheHwnd := 0
 global RdpActiveCacheValue := false
 global RdpActiveCacheTick := 0
 
@@ -55,9 +56,9 @@ physicalKeyMonitor.Start()
     if IsImeInputTargetCurrent(hwnd, focus)
         IME_SetOpenStatus(focus, !imeOpen)
 }
-#HotIf
-
+#HotIf CanHandleMuhanKey()
 $sc07B::HandleMuhanKey()
+#HotIf
 
 ~*LButton::ClearInputPending()
 ~*RButton::ClearInputPending()
@@ -179,18 +180,22 @@ IsCommandModifierDown() {
         || GetKeyState("RWin", "P")
 }
 
-IsRemoteDesktopActive() {
-    global RdpActiveCacheValue, RdpActiveCacheTick
-    if (A_TickCount - RdpActiveCacheTick) < 300
+IsRemoteDesktopActive(hwnd := 0) {
+    global RdpActiveCacheHwnd, RdpActiveCacheValue, RdpActiveCacheTick
+    hwnd := hwnd || WinExist("A")
+    if !hwnd
+        return false
+    if RdpActiveCacheHwnd = hwnd && (A_TickCount - RdpActiveCacheTick) < 300
         return RdpActiveCacheValue
 
     active := false
     try {
-        processName := WinGetProcessName("A")
+        processName := WinGetProcessName("ahk_id " hwnd)
         active := processName = "mstsc.exe"
             || processName = "msrdc.exe"
             || processName = "RdClient.Windows.exe"
     }
+    RdpActiveCacheHwnd := hwnd
     RdpActiveCacheValue := active
     RdpActiveCacheTick := A_TickCount
     return active
@@ -228,18 +233,33 @@ IsImeInputTargetCurrent(hwnd, focus) {
     return WinActive("ahk_id " hwnd) && GetFocusedHwnd(hwnd) = focus
 }
 
+CanHandleMuhanKey() {
+    hwnd := WinExist("A")
+    if !hwnd || IsRemoteDesktopActive(hwnd)
+        return false
+    focus := GetFocusedHwnd(0)
+    ; 取得できない場合もホットキーを無効にし、元の無変換キーを通す。
+    return focus && IME_GetOpenStatus(focus, 40) && IsImeInputTargetCurrent(hwnd, focus)
+}
+
 HandleMuhanKey() {
     global MuhanPending, MuhanPendingFocus, MuhanActionId, ImeBackspaceFocus
     hwnd := WinExist("A")
-    focus := GetFocusedHwnd(hwnd)
+    focus := GetFocusedHwnd(0)
     isSecondPress := MuhanPending && MuhanPendingFocus = focus
     ClearMuhanPending()
     actionId := MuhanActionId
-    if !hwnd || !focus || !IME_GetOpenStatus(focus)
+    if !hwnd || !focus || IsRemoteDesktopActive(hwnd)
         return
+    imeOpen := IME_GetOpenStatus(focus, 40)
     ; IME問い合わせの待機中に入力先や操作番号が変わることがある。
     if !IsMuhanActionCurrent(hwnd, focus, actionId)
         return
+    if !imeOpen {
+        ; ホットキーの判定から実行までにIMEが閉じた場合は、押下済みのキーを届ける。
+        SendEvent "{vk1Dsc07B}"
+        return
+    }
 
     afterBackspace := ImeBackspaceFocus = focus
     if isSecondPress || (!afterBackspace && !HasLikelyImeText(hwnd)) {
@@ -312,6 +332,8 @@ WriteImeControlLog(event, details) {
 
 IME_GetOpenStatus(hwnd, timeout := 200) {
     imeWindow := DllCall("imm32\ImmGetDefaultIMEWnd", "Ptr", hwnd, "Ptr")
+    if !imeWindow
+        return 0
     result := 0
     ok := DllCall("user32\SendMessageTimeoutW"
         , "Ptr", imeWindow
