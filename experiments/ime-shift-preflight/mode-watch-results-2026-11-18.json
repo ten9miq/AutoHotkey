@@ -1,0 +1,28 @@
+{
+  "date": "2026-11-18",
+  "mode_watch": "independent of key events; timer requested 10ms",
+  "baseline_f9": {
+    "mode": 9,
+    "composition_first": "FF21",
+    "converted": true
+  },
+  "baseline_after_confirm_and_shift_only": {
+    "mode": 9,
+    "composition_length": 0
+  },
+  "baseline_next_shift_a": {
+    "first_snapshot_mode": 9,
+    "first_codepoint": "FF21",
+    "later_mode": 8
+  },
+  "checks": {
+    "NativeTimingTracePresent": true,
+    "IndependentNormalization": true,
+    "ShiftNotHeldReturnsJapanese": true,
+    "ExplicitOffObserved": true,
+    "NormalJapaneseUnaffected": true
+  },
+  "first_character_width": "NOT_FIXED",
+  "windows_ime_change_event": "EVENT_OBJECT_IME_CHANGE is window size/position, not conversion-mode notification",
+  "runtime_pid": 43816
+}

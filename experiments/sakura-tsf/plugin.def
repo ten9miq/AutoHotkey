@@ -1,0 +1,30 @@
+[Plugin]
+Id=CodexTsfProbe
+Name=TSF composition probe (isolated host only)
+Description=Audits TSF/IMM context and optional composition correction
+Type=dll
+Author=Local experiment
+Version=0.1
+
+[Dll]
+Name=tsf_probe.dll
+
+[Plug]
+EditorStart=TsfProbeStart
+EditorEnd=TsfProbeStop
+
+[Command]
+C[1]=TsfProbeAudit
+C[1].Label=TSF probe: audit only
+C[2]=TsfProbeEnableTsf
+C[2].Label=TSF probe: enable TSF correction
+C[3]=TsfProbeEnableImm
+C[3].Label=TSF probe: enable IMM bridge correction
+C[4]=TsfProbeStop
+C[4].Label=TSF probe: stop
+C[5]=TsfProbeEnableMode
+C[5].Label=TSF probe: conversion compartment before key
+C[6]=TsfProbeEnableScope
+C[6].Label=TSF probe: halfwidth input scope on Shift
+C[7]=TsfProbeResetContext
+C[7].Label=TSF probe: fresh IMM context (empty composition only)

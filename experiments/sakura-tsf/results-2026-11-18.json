@@ -1,0 +1,24 @@
+{
+  "date": "2026-11-18",
+  "host": "Sakura 32bit 2.4.3.7173",
+  "ime": "new Microsoft IME",
+  "implementation": "in-process fresh HIMC on Shift in empty Hiragana context, restore Hiragana on release",
+  "acceptance": "PARTIAL",
+  "confirmed_boundary": "PASS",
+  "unconfirmed_F9_boundary": "FAIL",
+  "continuous_physical_shift": "NOT_RUN",
+  "process_id": 44352,
+  "evidence_checks": {
+    "NewContextKeptImeOn": true,
+    "RepeatedReplacementFreedOldContexts": true,
+    "AsciiFirstCharacterSessions": true,
+    "WholeWordConverted": true,
+    "JapaneseRestoreAccepted": true,
+    "SavedAsciiThenKana": true,
+    "ActiveCompositionResetRefused": true,
+    "UnconfirmedBoundaryStillWide": true,
+    "OriginalContextRestored": true,
+    "CleanStop": true
+  },
+  "regular_ahk_changed": false
+}
