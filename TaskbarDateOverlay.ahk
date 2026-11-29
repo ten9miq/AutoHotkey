@@ -5,9 +5,7 @@ Persistent
 
 ; ===== 設定 =====
 DATE_FORMAT := "yy/MM/dd(ddd)"
-TEXT_COLOR := "000000" ; 黒文字
-OUTLINE_COLOR := "FFFFFF"
-OUTLINE_PIXELS := 0   ; 文字の周囲に付ける黒い縁取り（物理ピクセル）
+OUTLINE_PIXELS := 0   ; 文字の周囲に付ける反対色の縁取り（物理ピクセル）
 MAX_FONT_SIZE := 10    ; 拡大率100%時のポイント数。領域に合わせて縮小する。
 MIN_FONT_SIZE := 8     ; 読めないほど小さくしない。
 DATE_WIDTH := 120     ; 拡大率100%時の表示幅
@@ -53,6 +51,7 @@ UpdateDate() {
             || clockRect.x + clockRect.w > tx + tw
             || clockRect.y + clockRect.h > ty + th {
             overlay.Window.Hide()
+            overlay.Bounds := 0
             continue
         }
 
@@ -63,6 +62,7 @@ UpdateDate() {
         if (overlayWidth < 1 || overlayHeight < 1
             || !FitDateText(overlay, date, overlayWidth, overlayHeight, dpi)) {
             overlay.Window.Hide()
+            overlay.Bounds := 0
             continue
         }
 
@@ -70,8 +70,21 @@ UpdateDate() {
         x := Max(tx, Min(x, tx + tw - overlayWidth))
         y := isMainTaskbar ? ty + Floor(th / 2)
             : ty + Floor((th - overlay.TextHeight) / 2) - (overlayHeight - overlay.TextHeight)
+
+        inset := Max(2, Round(4 * dpi / 96))
+        luminance := MeasureTaskbarLuminance(taskbar, x, overlayWidth,
+            ty + inset, Min(ty + 2 * inset, y - 2), overlay.Bounds)
+        if (luminance >= 0)
+            overlay.SampledTextColor := SelectDateTextColor(luminance, overlay.SampledTextColor)
+        textColor := overlay.SampledTextColor = "" ? GetSystemDateTextColor() : overlay.SampledTextColor
+        colorChanged := overlay.TextColor != textColor
+        overlay.TextColor := textColor
+
         overlay.Text.Move(0, 0, overlayWidth, overlayHeight)
         overlay.Window.Show("x" x " y" y " w" overlayWidth " h" overlayHeight " NoActivate")
+        overlay.Bounds := {left: x, top: y, right: x + overlayWidth, bottom: y + overlayHeight}
+        if colorChanged
+            DllCall("InvalidateRect", "ptr", overlay.Text.Hwnd, "ptr", 0, "int", false)
         ; タスクバーも最前面。Showだけでは裏に残るので順序を戻す。
         ; HWND_TOPMOST=-1, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE=0x13
         DllCall("SetWindowPos", "ptr", overlay.Window.Hwnd, "ptr", -1,
@@ -87,6 +100,88 @@ UpdateDate() {
     }
     for taskbar in removed
         DateOverlays.Delete(taskbar)
+}
+
+MeasureTaskbarLuminance(taskbar, left, width, top, bottom, overlayBounds) {
+    if (bottom < top)
+        return -1
+    screenDC := DllCall("GetDC", "ptr", 0, "ptr")
+    if !screenDC
+        return -1
+    memoryDC := 0, bitmap := 0, oldBitmap := 0
+    samples := ""
+    count := 0
+    try {
+        ; 画面の小領域を一度だけコピーし、各点はメモリーから取得する。
+        height := bottom - top + 1
+        info := Buffer(40, 0)
+        NumPut("uint", 40, "int", width, "int", -height, "ushort", 1, "ushort", 32, info)
+        memoryDC := DllCall("gdi32\CreateCompatibleDC", "ptr", screenDC, "ptr")
+        if !memoryDC
+            return -1
+        bitmap := DllCall("gdi32\CreateDIBSection", "ptr", screenDC, "ptr", info, "uint", 0,
+            "ptr*", &bits := 0, "ptr", 0, "uint", 0, "ptr")
+        if !bitmap
+            return -1
+        oldBitmap := DllCall("gdi32\SelectObject", "ptr", memoryDC, "ptr", bitmap, "ptr")
+        if !oldBitmap || !DllCall("gdi32\BitBlt", "ptr", memoryDC, "int", 0, "int", 0,
+            "int", width, "int", height, "ptr", screenDC, "int", left, "int", top, "uint", 0x00CC0020)
+            || !DllCall("gdi32\GdiFlush", "int")
+            return -1
+
+        ; 日付より上の2行を採取し、以前の日付位置やタスクバーを覆うウィンドウを除く。
+        for y in (top = bottom ? [top] : [top, bottom]) {
+            for offset in [1, 3, 5, 7, 9] {
+                x := left + Floor(width * offset / 10)
+                if overlayBounds && x >= overlayBounds.left && x < overlayBounds.right
+                    && y >= overlayBounds.top && y < overlayBounds.bottom
+                    continue
+                point := (x & 0xFFFFFFFF) | (y << 32)
+                hwnd := DllCall("WindowFromPoint", "int64", point, "ptr")
+                if !hwnd || DllCall("GetAncestor", "ptr", hwnd, "uint", 2, "ptr") != taskbar
+                    continue
+                color := NumGet(bits + ((y - top) * width + x - left) * 4, "uint")
+                samples .= "`n" RelativeLuminance(color)
+                count += 1
+            }
+        }
+    } finally {
+        if oldBitmap
+            DllCall("gdi32\SelectObject", "ptr", memoryDC, "ptr", oldBitmap)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "ptr", bitmap)
+        if memoryDC
+            DllCall("gdi32\DeleteDC", "ptr", memoryDC)
+        DllCall("ReleaseDC", "ptr", 0, "ptr", screenDC)
+    }
+    if (count < 3)
+        return -1
+    sorted := StrSplit(Sort(SubStr(samples, 2), "N"), "`n")
+    return (sorted[(count + 1) // 2] + sorted[count // 2 + 1]) / 2
+}
+
+RelativeLuminance(color) {
+    ; 32bit DIBのBGRXからsRGBの各成分を直線化して重み付けする。
+    return 0.2126 * LinearColorChannel((color >> 16) & 0xFF)
+        + 0.7152 * LinearColorChannel((color >> 8) & 0xFF)
+        + 0.0722 * LinearColorChannel(color & 0xFF)
+}
+
+LinearColorChannel(channel) {
+    srgb := channel / 255
+    return srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4
+}
+
+SelectDateTextColor(luminance, previous) {
+    ; 白と黒のコントラストが等しい輝度は約0.179。境界付近は直前の色を維持する。
+    threshold := previous = 0xFFFFFF ? 0.183 : previous = 0x000000 ? 0.175 : 0.179
+    return luminance >= threshold ? 0x000000 : 0xFFFFFF
+}
+
+GetSystemDateTextColor() {
+    light := RegRead("HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "SystemUsesLightTheme", 1)
+    return light ? 0x000000 : 0xFFFFFF
 }
 
 GetClockRect(taskbar, overlay) {
@@ -162,23 +257,26 @@ MeasureDateText(control, value) {
 }
 
 DrawDateText(wParam, lParam, msg, hwnd) {
+    global DateOverlays
+
     controlHwnd := NumGet(lParam, A_PtrSize = 8 ? 24 : 20, "ptr")
-    control := GuiCtrlFromHwnd(controlHwnd)
-    if !control || control.Name != "OutlinedDate"
-        return
-    hdc := NumGet(lParam, A_PtrSize = 8 ? 32 : 24, "ptr")
-    rect := lParam + (A_PtrSize = 8 ? 40 : 28)
-    PaintDateText(control, hdc, rect)
-    return true
+    for , overlay in DateOverlays {
+        if (overlay.Text.Hwnd = controlHwnd) {
+            hdc := NumGet(lParam, A_PtrSize = 8 ? 32 : 24, "ptr")
+            rect := lParam + (A_PtrSize = 8 ? 40 : 28)
+            PaintDateText(overlay.Text, hdc, rect, overlay.TextColor)
+            return true
+        }
+    }
 }
 
-PaintDateText(control, hdc, rect) {
-    global TRANSPARENT, TEXT_COLOR, OUTLINE_COLOR, OUTLINE_PIXELS
+PaintDateText(control, hdc, rect, textColor) {
+    global TRANSPARENT, OUTLINE_PIXELS
 
     background := DllCall("gdi32\CreateSolidBrush", "uint", ColorRef(TRANSPARENT), "ptr")
     oldFont := 0
     oldMode := DllCall("gdi32\SetBkMode", "ptr", hdc, "int", 1) ; TRANSPARENT
-    oldColor := DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", ColorRef(OUTLINE_COLOR), "uint")
+    oldColor := DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", textColor, "uint")
     try {
         ; 再描画時は透過色で消し、前の日付や縁取りが残らないようにする。
         DllCall("FillRect", "ptr", hdc, "ptr", rect, "ptr", background)
@@ -195,12 +293,14 @@ PaintDateText(control, hdc, rect) {
         areaHeight := NumGet(rect, 12, "int") - top
         x := left + Floor((areaWidth - NumGet(size, 0, "int")) / 2)
         y := top + areaHeight - NumGet(size, 4, "int") - OUTLINE_PIXELS
-        ; 周囲8方向を黒で描き、最後に中央を白い太字で描く。
-        for offset in [[-1,-1], [0,-1], [1,-1], [-1,0], [1,0], [-1,1], [0,1], [1,1]]
-            DllCall("gdi32\TextOutW", "ptr", hdc,
-                "int", x + offset[1] * OUTLINE_PIXELS, "int", y + offset[2] * OUTLINE_PIXELS,
-                "str", value, "int", StrLen(value))
-        DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", ColorRef(TEXT_COLOR))
+        if (OUTLINE_PIXELS > 0) {
+            DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", textColor ^ 0xFFFFFF)
+            for offset in [[-1,-1], [0,-1], [1,-1], [-1,0], [1,0], [-1,1], [0,1], [1,1]]
+                DllCall("gdi32\TextOutW", "ptr", hdc,
+                    "int", x + offset[1] * OUTLINE_PIXELS, "int", y + offset[2] * OUTLINE_PIXELS,
+                    "str", value, "int", StrLen(value))
+            DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", textColor)
+        }
         DllCall("gdi32\TextOutW", "ptr", hdc, "int", x, "int", y,
             "str", value, "int", StrLen(value))
     } finally {
@@ -218,7 +318,7 @@ ColorRef(hexColor) {
 }
 
 CreateDateOverlay() {
-    global TRANSPARENT, MAX_FONT_SIZE, TEXT_COLOR
+    global TRANSPARENT, MAX_FONT_SIZE
 
     ; LAYERED + TRANSPARENTで文字部分も含めてクリックを背後へ通す。
     ; WS_EX_LAYERED=0x80000 / WS_EX_TRANSPARENT=0x20 / WS_EX_NOACTIVATE=0x08000000
@@ -227,11 +327,12 @@ CreateDateOverlay() {
     window.BackColor := TRANSPARENT
     window.MarginX := 0
     window.MarginY := 0
-    window.SetFont("s" MAX_FONT_SIZE " c" TEXT_COLOR " w500 q5", "Segoe UI")
+    window.SetFont("s" MAX_FONT_SIZE " w500 q5", "Segoe UI")
     ; SS_OWNERDRAW=0xD: 背景の透明性を保ったまま、文字を縁取り付きで描く。
     text := window.AddText("vOutlinedDate x0 y0 w1 h1 +0xD", "")
     window.Show("Hide w1 h1")
     WinSetTransColor(TRANSPARENT, window)
     return {Window: window, Text: text, Clock: 0, LayoutKey: "", Fits: false,
-        FontSize: 0, TextWidth: 0, TextHeight: 0}
+        FontSize: 0, TextWidth: 0, TextHeight: 0, TextColor: 0,
+        SampledTextColor: "", Bounds: 0}
 }
