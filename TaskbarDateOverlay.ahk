@@ -3,6 +3,9 @@
 #Include "lib\UIAv2.ahk"
 Persistent
 
+A_IconTip := "タスクバーの日付表示"
+try TraySetIcon(A_ScriptDir "\tray-icons\taskbar-date.ico")
+
 ; ===== 設定 =====
 DATE_FORMAT := "yy/MM/dd(ddd)"
 OUTLINE_PIXELS := 0   ; 文字の周囲に付ける反対色の縁取り（物理ピクセル）
