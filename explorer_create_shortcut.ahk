@@ -2,6 +2,10 @@
 #SingleInstance Force
 #UseHook
 #Include "lib\UIAv2.ahk"
+
+A_IconTip := "Explorer 新規テキスト・フォルダー作成"
+try TraySetIcon(A_ScriptDir "\tray-icons\explorer-create.ico")
+
 SendMode "Event"
 SetKeyDelay 10, 5
 

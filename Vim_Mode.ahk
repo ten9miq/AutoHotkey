@@ -1,6 +1,9 @@
 #Requires AutoHotkey v2.0+
 #Include "lib\IMEv2.ahk"
 
+A_IconTip := "Vim 用 IME オフ（Esc・Ctrl+[）"
+try TraySetIcon(A_ScriptDir "\tray-icons\vim-ime-off.ico")
+
 $Esc::{
     IME_SET(0)
     Sleep 1

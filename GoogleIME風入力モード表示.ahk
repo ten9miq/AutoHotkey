@@ -3,6 +3,9 @@
 #Include "lib\IMEv2.ahk"
 #Include "lib\UIAv2.ahk"
 
+A_IconTip := "IME 入力モード表示（Google IME風）"
+try TraySetIcon(A_ScriptDir "\tray-icons\ime-indicator.ico")
+
 ; Mozcと同様に2.5秒保持し、16msごとに透明度を32下げてフェードアウトする。
 IndicatorDisplayMs := 2500
 IndicatorFadeIntervalMs := 16

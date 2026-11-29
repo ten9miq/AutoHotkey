@@ -1,5 +1,9 @@
 #Requires AutoHotkey v2.0+
 #SingleInstance Force
+
+A_IconTip := "マウスをモニター中央へ移動（右Ctrlを2回）"
+try TraySetIcon(A_ScriptDir "\tray-icons\cursor-center.ico")
+
 ; RCtrl2連打でカーソルをモニター中央に移動
 ; Alt+F1で現在のモニター構成の固定先を、カーソルがあるモニターに設定
 ; Alt+F2で現在のモニター構成の動的 / 固定モードを切り替え

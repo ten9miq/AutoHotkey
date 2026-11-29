@@ -2,6 +2,9 @@
 
 #Requires AutoHotkey v2.0
 
+A_IconTip := "Tarkov 照準点オーバーレイ"
+try TraySetIcon(A_ScriptDir "\..\tray-icons\tarkov-crosshair.ico")
+
 ; 赤点を表示するウィンドウのタイトルまたは一部のタイトルを指定します
 windowTitle := "EscapeFromTarkov"
 

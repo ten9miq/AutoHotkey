@@ -4,6 +4,9 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
+A_IconTip := "アプリ起動ショートカット（Brave・サクラエディタ）"
+try TraySetIcon(A_ScriptDir "\tray-icons\app-launcher.ico")
+
 bravePath := '"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"'
 ; bravePath := '"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe" --disable-renderer-accessibility'
 ;bravePath := '"C:\Program Files\Google\Chrome\Application\chrome.exe"'

@@ -2,6 +2,9 @@
 
 #Requires AutoHotkey v2.0
 
+A_IconTip := "VLC 音声チャンネル切り替え（左・右・ステレオ）"
+try TraySetIcon(A_ScriptDir "\tray-icons\vlc-audio.ico")
+
 #HotIf WinActive("ahk_class Qt5QWindowIcon")
 
 ^+Right::{

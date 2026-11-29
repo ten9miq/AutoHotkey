@@ -15,6 +15,9 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
+A_IconTip := "左クリック連打（F15）"
+try TraySetIcon(A_ScriptDir "\tray-icons\mouse-autoclick.ico")
+
 toggle := false
 
 ; F15キーでどこでも連打機能を有効化

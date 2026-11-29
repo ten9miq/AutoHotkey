@@ -1,6 +1,9 @@
 #Requires AutoHotkey v2.0
 #SingleInstance Force
 
+A_IconTip := "REALFORCE WBT2 キー割り当て"
+try TraySetIcon(A_ScriptDir "\tray-icons\realforce-keys.ico")
+
 bravePath := '"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"'
 
 ; RealForce Fn+F1: ブラウザ

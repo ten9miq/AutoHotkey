@@ -2,6 +2,9 @@
 #SingleInstance Force
 #UseHook
 
+A_IconTip := "IME キー操作（無変換・半角/全角）"
+try TraySetIcon(A_ScriptDir "\tray-icons\ime-keys.ico")
+
 global ImeControlLogPath := A_ScriptDir "\logs\無変換・半角全角キーIME制御.log"
 OnError LogImeControlError
 OnExit LogImeControlExit
