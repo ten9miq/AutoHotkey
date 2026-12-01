@@ -14,10 +14,15 @@ MIN_FONT_SIZE := 8     ; 読めないほど小さくしない。
 DATE_WIDTH := 120     ; 拡大率100%時の表示幅
 CLOCK_GAP := 4        ; 時計の左隣との間隔
 DATE_X_OFFSET := 36   ; 現在の左隣位置から右へずらす距離（拡大率100%時）
-TRANSPARENT := "EEAA99"
 
+; 既定のシステムDPI対応では、DPIが異なるモニターの座標が仮想化され、
+; 画面からの色の取得位置とずれる。GUI作成前に物理ピクセル座標へ統一する。
+if !DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
+    && !DllCall("SetThreadDpiAwarenessContext", "ptr", -3, "ptr")
+    throw OSError(A_LastError, -1, "SetThreadDpiAwarenessContext")
+
+StartGdiplus()
 DateOverlays := Map()
-OnMessage(0x2B, DrawDateText) ; WM_DRAWITEM: 日付を縁取り付きで描画する。
 UpdateDate()
 SetTimer(UpdateDate, 1000)
 
@@ -26,8 +31,12 @@ UpdateDate() {
 
     taskbars := []
     for className in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
-        for hwnd in WinGetList("ahk_class " className)
-            taskbars.Push(hwnd)
+        ; クイック設定を開くと、存在するタスクバーがWinGetListの列挙から外れる。
+        hwnd := 0
+        while hwnd := DllCall("FindWindowEx", "ptr", 0, "ptr", hwnd, "str", className, "ptr", 0, "ptr") {
+            if DllCall("IsWindowVisible", "ptr", hwnd)
+                taskbars.Push(hwnd)
+        }
     }
 
     seen := Map()
@@ -45,7 +54,7 @@ UpdateDate() {
 
         seen[taskbar] := true
         if !DateOverlays.Has(taskbar)
-            DateOverlays[taskbar] := CreateDateOverlay()
+            DateOverlays[taskbar] := CreateDateOverlay(taskbar)
         overlay := DateOverlays[taskbar]
 
         clockRect := GetClockRect(taskbar, overlay)
@@ -80,18 +89,16 @@ UpdateDate() {
         if (luminance >= 0)
             overlay.SampledTextColor := SelectDateTextColor(luminance, overlay.SampledTextColor)
         textColor := overlay.SampledTextColor = "" ? GetSystemDateTextColor() : overlay.SampledTextColor
-        colorChanged := overlay.TextColor != textColor
         overlay.TextColor := textColor
 
-        overlay.Text.Move(0, 0, overlayWidth, overlayHeight)
+        renderKey := overlay.LayoutKey "|" textColor
+        if (overlay.RenderKey != renderKey) {
+            RenderDateOverlay(overlay, overlayWidth, overlayHeight)
+            overlay.RenderKey := renderKey
+        }
         overlay.Window.Show("x" x " y" y " w" overlayWidth " h" overlayHeight " NoActivate")
         overlay.Bounds := {left: x, top: y, right: x + overlayWidth, bottom: y + overlayHeight}
-        if colorChanged
-            DllCall("InvalidateRect", "ptr", overlay.Text.Hwnd, "ptr", 0, "int", false)
-        ; タスクバーも最前面。Showだけでは裏に残るので順序を戻す。
-        ; HWND_TOPMOST=-1, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE=0x13
-        DllCall("SetWindowPos", "ptr", overlay.Window.Hwnd, "ptr", -1,
-            "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
+        BringOverlayToFront(overlay)
     }
 
     removed := []
@@ -103,6 +110,13 @@ UpdateDate() {
     }
     for taskbar in removed
         DateOverlays.Delete(taskbar)
+}
+
+BringOverlayToFront(overlay) {
+    ; HWND_TOPMOST=-1, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE=0x13
+    if !DllCall("SetWindowPos", "ptr", overlay.Window.Hwnd, "ptr", -1,
+        "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
+        throw OSError(A_LastError, -1, "SetWindowPos")
 }
 
 MeasureTaskbarLuminance(taskbar, left, width, top, bottom, overlayBounds) {
@@ -223,7 +237,7 @@ FitDateText(overlay, date, availableWidth, availableHeight, dpi) {
     pointSize := MAX_FONT_SIZE
     while (pointSize >= MIN_FONT_SIZE) {
         ; AHKのフォントはシステムDPIで換算されるため、対象DPIに補正する。
-        overlay.Text.SetFont("s" (pointSize * dpi / A_ScreenDPI) " w550 q5")
+        overlay.Text.SetFont("s" (pointSize * dpi / A_ScreenDPI) " w400")
         textSize := MeasureDateText(overlay.Text, date)
         textSize.w += OUTLINE_PIXELS * 2
         textSize.h += OUTLINE_PIXELS * 2
@@ -259,83 +273,142 @@ MeasureDateText(control, value) {
     }
 }
 
-DrawDateText(wParam, lParam, msg, hwnd) {
-    global DateOverlays
-
-    controlHwnd := NumGet(lParam, A_PtrSize = 8 ? 24 : 20, "ptr")
-    for , overlay in DateOverlays {
-        if (overlay.Text.Hwnd = controlHwnd) {
-            hdc := NumGet(lParam, A_PtrSize = 8 ? 32 : 24, "ptr")
-            rect := lParam + (A_PtrSize = 8 ? 40 : 28)
-            PaintDateText(overlay.Text, hdc, rect, overlay.TextColor)
-            return true
-        }
+RenderDateOverlay(overlay, width, height) {
+    hdc := DllCall("gdi32\CreateCompatibleDC", "ptr", 0, "ptr")
+    if !hdc
+        throw OSError()
+    bitmap := 0, oldBitmap := 0
+    try {
+        info := Buffer(40, 0)
+        NumPut("uint", 40, "int", width, "int", -height, "ushort", 1, "ushort", 32, info)
+        bitmap := DllCall("gdi32\CreateDIBSection", "ptr", hdc, "ptr", info, "uint", 0,
+            "ptr*", &bits := 0, "ptr", 0, "uint", 0, "ptr")
+        if !bitmap
+            throw OSError()
+        oldBitmap := DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", bitmap, "ptr")
+        if !oldBitmap
+            throw OSError()
+        PaintDateBitmap(overlay.Text, hdc, bits, width, height, overlay.TextColor)
+        ; AC_SRC_ALPHAを使い、輪郭も背景に自然に溶け込む半透明画素にする。
+        size := Buffer(8, 0), origin := Buffer(8, 0), blend := Buffer(4, 0)
+        NumPut("int", width, "int", height, size)
+        NumPut("uint", 0x01FF0000, blend)
+        if !DllCall("UpdateLayeredWindow", "ptr", overlay.Window.Hwnd, "ptr", 0,
+            "ptr", 0, "ptr", size, "ptr", hdc, "ptr", origin,
+            "uint", 0, "ptr", blend, "uint", 2)
+            throw OSError(A_LastError, -1, "UpdateLayeredWindow")
+    } finally {
+        if oldBitmap
+            DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", oldBitmap)
+        if bitmap
+            DllCall("gdi32\DeleteObject", "ptr", bitmap)
+        DllCall("gdi32\DeleteDC", "ptr", hdc)
     }
 }
 
-PaintDateText(control, hdc, rect, textColor) {
-    global TRANSPARENT, OUTLINE_PIXELS
+PaintDateBitmap(control, hdc, bits, width, height, textColor) {
+    global OUTLINE_PIXELS
 
-    background := DllCall("gdi32\CreateSolidBrush", "uint", ColorRef(TRANSPARENT), "ptr")
-    oldFont := 0
-    oldMode := DllCall("gdi32\SetBkMode", "ptr", hdc, "int", 1) ; TRANSPARENT
-    oldColor := DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", textColor, "uint")
+    ; GDIのヒンティング付き字形は既存時計より太く見える。実画面の時計と照合した結果、
+    ; GDI+のアンチエイリアス（ヒンティングなし）と黒の不透明度0xE4が最も近かった。
+    bitmap := 0, graphics := 0, font := 0, format := 0
     try {
-        ; 再描画時は透過色で消し、前の日付や縁取りが残らないようにする。
-        DllCall("FillRect", "ptr", hdc, "ptr", rect, "ptr", background)
+        ; PixelFormat32bppPARGB=0xE200B。DIBへ直接premultiplied BGRAで描く。
+        CheckGdiplus(DllCall("gdiplus\GdipCreateBitmapFromScan0", "int", width, "int", height,
+            "int", width * 4, "int", 0xE200B, "ptr", bits, "ptr*", &bitmap, "int"), "GdipCreateBitmapFromScan0")
+        CheckGdiplus(DllCall("gdiplus\GdipGetImageGraphicsContext", "ptr", bitmap,
+            "ptr*", &graphics, "int"), "GdipGetImageGraphicsContext")
+        CheckGdiplus(DllCall("gdiplus\GdipGraphicsClear", "ptr", graphics, "uint", 0, "int"),
+            "GdipGraphicsClear")
         value := control.Value
         if (value = "")
             return
-        font := SendMessage(0x31, 0, 0, , control.Hwnd) ; WM_GETFONT
-        oldFont := DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", font, "ptr")
-        size := Buffer(8, 0)
-        DllCall("gdi32\GetTextExtentPoint32W", "ptr", hdc, "str", value,
-            "int", StrLen(value), "ptr", size)
-        left := NumGet(rect, 0, "int"), top := NumGet(rect, 4, "int")
-        areaWidth := NumGet(rect, 8, "int") - left
-        areaHeight := NumGet(rect, 12, "int") - top
-        x := left + Floor((areaWidth - NumGet(size, 0, "int")) / 2)
-        y := top + areaHeight - NumGet(size, 4, "int") - OUTLINE_PIXELS
+        CheckGdiplus(DllCall("gdiplus\GdipSetTextRenderingHint", "ptr", graphics, "int", 4, "int"),
+            "GdipSetTextRenderingHint") ; TextRenderingHintAntiAlias
+        logFont := Buffer(92, 0)
+        if !DllCall("gdi32\GetObjectW", "ptr", SendMessage(0x31, 0, 0, , control.Hwnd), ; WM_GETFONT
+            "int", logFont.Size, "ptr", logFont)
+            throw OSError()
+        CheckGdiplus(DllCall("gdiplus\GdipCreateFontFromLogfontW", "ptr", hdc, "ptr", logFont,
+            "ptr*", &font, "int"), "GdipCreateFontFromLogfontW")
+        ; GenericTypographicは共有オブジェクトのため、複製を使って破棄する。
+        CheckGdiplus(DllCall("gdiplus\GdipStringFormatGetGenericTypographic", "ptr*", &generic := 0,
+            "int"), "GdipStringFormatGetGenericTypographic")
+        CheckGdiplus(DllCall("gdiplus\GdipCloneStringFormat", "ptr", generic, "ptr*", &format, "int"),
+            "GdipCloneStringFormat")
+        layout := Buffer(16, 0), bounds := Buffer(16, 0)
+        CheckGdiplus(DllCall("gdiplus\GdipMeasureString", "ptr", graphics, "str", value, "int", -1,
+            "ptr", font, "ptr", layout, "ptr", format, "ptr", bounds, "ptr", 0, "ptr", 0, "int"),
+            "GdipMeasureString")
+        x := Floor((width - NumGet(bounds, 8, "float")) / 2)
+        y := height - Ceil(NumGet(bounds, 12, "float")) - OUTLINE_PIXELS
         if (OUTLINE_PIXELS > 0) {
-            DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", textColor ^ 0xFFFFFF)
+            outlineColor := 0xFF000000 | (textColor ^ 0xFFFFFF)
             for offset in [[-1,-1], [0,-1], [1,-1], [-1,0], [1,0], [-1,1], [0,1], [1,1]]
-                DllCall("gdi32\TextOutW", "ptr", hdc,
-                    "int", x + offset[1] * OUTLINE_PIXELS, "int", y + offset[2] * OUTLINE_PIXELS,
-                    "str", value, "int", StrLen(value))
-            DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", textColor)
+                DrawGdiplusString(graphics, value, font, format,
+                    x + offset[1] * OUTLINE_PIXELS, y + offset[2] * OUTLINE_PIXELS, outlineColor)
         }
-        DllCall("gdi32\TextOutW", "ptr", hdc, "int", x, "int", y,
-            "str", value, "int", StrLen(value))
+        ; Windows 11の時計文字と同じく、黒は約89%、白は不透明にする。
+        DrawGdiplusString(graphics, value, font, format, x, y,
+            textColor = 0x000000 ? 0xE4000000 : 0xFF000000 | textColor)
+        CheckGdiplus(DllCall("gdiplus\GdipFlush", "ptr", graphics, "int", 1, "int"), "GdipFlush")
     } finally {
-        if oldFont
-            DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", oldFont)
-        DllCall("gdi32\SetTextColor", "ptr", hdc, "uint", oldColor)
-        DllCall("gdi32\SetBkMode", "ptr", hdc, "int", oldMode)
-        DllCall("gdi32\DeleteObject", "ptr", background)
+        if format
+            DllCall("gdiplus\GdipDeleteStringFormat", "ptr", format)
+        if font
+            DllCall("gdiplus\GdipDeleteFont", "ptr", font)
+        if graphics
+            DllCall("gdiplus\GdipDeleteGraphics", "ptr", graphics)
+        if bitmap
+            DllCall("gdiplus\GdipDisposeImage", "ptr", bitmap)
     }
 }
 
-ColorRef(hexColor) {
-    color := Integer("0x" hexColor)
-    return ((color & 0xFF) << 16) | (color & 0xFF00) | ((color >> 16) & 0xFF)
+DrawGdiplusString(graphics, value, font, format, x, y, argb) {
+    brush := 0
+    CheckGdiplus(DllCall("gdiplus\GdipCreateSolidFill", "uint", argb, "ptr*", &brush, "int"),
+        "GdipCreateSolidFill")
+    try {
+        rect := Buffer(16, 0)
+        NumPut("float", x, "float", y, rect)
+        CheckGdiplus(DllCall("gdiplus\GdipDrawString", "ptr", graphics, "str", value, "int", -1,
+            "ptr", font, "ptr", rect, "ptr", format, "ptr", brush, "int"), "GdipDrawString")
+    } finally {
+        DllCall("gdiplus\GdipDeleteBrush", "ptr", brush)
+    }
 }
 
-CreateDateOverlay() {
-    global TRANSPARENT, MAX_FONT_SIZE
+StartGdiplus() {
+    ; GDI+の状態を保持するため、終了までDLLを読み込んだままにする。
+    if !DllCall("LoadLibrary", "str", "gdiplus", "ptr")
+        throw OSError(A_LastError, -1, "LoadLibrary gdiplus")
+    input := Buffer(A_PtrSize = 8 ? 24 : 16, 0)
+    NumPut("uint", 1, input)
+    token := 0
+    CheckGdiplus(DllCall("gdiplus\GdiplusStartup", "ptr*", &token, "ptr", input, "ptr", 0, "int"),
+        "GdiplusStartup")
+    OnExit((*) => (DllCall("gdiplus\GdiplusShutdown", "ptr", token), 0))
+}
+
+CheckGdiplus(status, operation) {
+    if status
+        throw Error(operation " failed with GDI+ status " status, -2)
+}
+
+CreateDateOverlay(taskbar) {
+    global MAX_FONT_SIZE
 
     ; LAYERED + TRANSPARENTで文字部分も含めてクリックを背後へ通す。
     ; WS_EX_LAYERED=0x80000 / WS_EX_TRANSPARENT=0x20 / WS_EX_NOACTIVATE=0x08000000
-    window := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale",
+    ; 所有ウィンドウは常に所有者より前面に保たれ、クリック後の通知待ちが不要になる。
+    window := Gui("+Owner" taskbar " +AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale",
         "TaskbarDateOverlay")
-    window.BackColor := TRANSPARENT
     window.MarginX := 0
     window.MarginY := 0
-    window.SetFont("s" MAX_FONT_SIZE " w500 q5", "Segoe UI")
-    ; SS_OWNERDRAW=0xD: 背景の透明性を保ったまま、文字を縁取り付きで描く。
-    text := window.AddText("vOutlinedDate x0 y0 w1 h1 +0xD", "")
-    window.Show("Hide w1 h1")
-    WinSetTransColor(TRANSPARENT, window)
-    return {Window: window, Text: text, Clock: 0, LayoutKey: "", Fits: false,
+    window.SetFont("s" MAX_FONT_SIZE " w400", "Segoe UI")
+    ; フォントの設定・計測用。表示はアルファ付きビットマップで行う。
+    text := window.AddText("Hidden vOutlinedDate x0 y0 w1 h1", "")
+    return {Window: window, Text: text, Clock: 0, LayoutKey: "", RenderKey: "", Fits: false,
         FontSize: 0, TextWidth: 0, TextHeight: 0, TextColor: 0,
         SampledTextColor: "", Bounds: 0}
 }
