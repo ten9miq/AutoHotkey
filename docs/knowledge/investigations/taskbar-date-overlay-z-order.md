@@ -1,10 +1,10 @@
 ---
 type: investigation
 status: current
-summary: "日付GUIはAlwaysOnTopでもタスクバーの裏へ回るため、各タスクバーの検出とSetWindowPosによる順序更新が必要"
-tags: "taskbar, overlay, z-order, multi-monitor, DPI"
+summary: "日付GUIはExplorerを所有者にせず、対応タスクバーより後ろに回ったときに前面順序を補正する"
+tags: "taskbar, overlay, z-order, multi-monitor, DPI, input-queue"
 paths: "TaskbarDateOverlay.ahk"
-last_verified: "2026-10-26"
+last_verified: "2026-12-05"
 verified_commit: ""
 freshness: version-sensitive
 ---
@@ -15,11 +15,11 @@ freshness: version-sensitive
 
 `+AlwaysOnTop` を指定した可視GUIでも、同じ最前面グループにあるタスクバーより後ろに並ぶ場合がある。2026-10-26の実機では、元GUIは日付テキストと正常な座標を持っていたが、`WinGetList()` の順序で `Shell_TrayWnd` より後ろだった。
 
-`TaskbarDateOverlay.ahk` の `UpdateDate()` はGUIの表示後に `SetWindowPos(HWND_TOPMOST, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)` を呼び、フォーカスを移さず手前へ戻す。位置だけの更新や起動時のAlwaysOnTop指定では、この順序の維持を保証しない。
+`TaskbarDateOverlay.ahk` の `BringOverlayToFrontIfNeeded()` は、`GetWindow(GW_HWNDPREV)` で日付GUIより前面にあるウィンドウをたどる。対応するタスクバーを見つけたときに `SetWindowPos(HWND_TOPMOST, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)` で、フォーカスを移さず手前へ戻す。タスクバーが見つからない場合は次の更新時に再判定する。
 
 複数モニターでは、メインの `Shell_TrayWnd` だけでなく `Shell_SecondaryTrayWnd` も列挙し、タスクバーのHWNDごとにGUIを保持する。これらのExplorerウィンドウクラスはOS更新後に再確認する。
 
-現行版は `FindWindowEx` でタスクバーを列挙し、表示中のタスクバーを日付GUIの所有者に設定する。クイック設定を開いた際のタスクバー検出と、所有者より前面の表示順を維持する。GUI作成前に `SetThreadDpiAwarenessContext` でモニター単位のDPI認識を設定し、座標と背景の採取位置を物理ピクセルにそろえる。
+`FindWindowEx` でタスクバーを列挙し、クイック設定が開いている間も検出する。`d7a561e` では表示順を保つためにタスクバーを日付GUIの所有者にした。この方式ではExplorerとAutoHotkeyの入力キューが暗黙に結合する。現行版では所有関係を外し、前面順序を個別に確認している。GUI作成前に `SetThreadDpiAwarenessContext` でモニター単位のDPI認識を設定し、座標と背景の採取位置を物理ピクセルにそろえる。
 
 ## 検証の境界
 
@@ -32,6 +32,8 @@ AutoHotkey v2.0.28、4モニター、各タスクバーDPI 144の実機で、短
 同日の時計上段対応では、専用の時計HWNDはなく、UIAの時計ボタンを利用した。現在の実機ではClassNameが `SystemTray.AccentButton`、AutomationIdが `SystemTrayIcon` だが、両方とも他の通知領域ボタンと共通だった。そのため、ClassNameで候補を絞り、Nameの先頭 `時計` / `Clock` で識別する。その他の表示言語では検出条件の調整が必要。
 
 4台の時計ボタンは110x48ピクセルだった。時刻テキストそのものは子要素もTextPatternも公開していないため、`GetClockRect()` はボタン全体の矩形を取得する。上1/4に配置する前版では高さが12ピクセルとなり、可読性が不足したため、現在は時計の左隣の下半分に配置する。
+
+`RefreshDateOverlays()` は、表示・デバイス構成の通知とモニターの配置情報を手掛かりに、同じタスクバーHWNDでも時計のUIA要素を再検出する。`WM_DISPLAYCHANGE` が仕様上対象とするのは解像度の変更であり、デバイス構成の通知と定期的な配置比較も使う。更新中に届いた通知は世代番号で識別し、次の更新で処理する。
 
 `FitDateText()` は実際に設定したフォントを `GetTextExtentPoint32W` で測り、幅と高さが収まるまで0.25ポイント刻みで縮小する。DPI・日付・領域が変わった場合だけ再計測する。実機の領域100x12ピクセルでは、日付文字列の実測43x12、5.25ポイントに収まることをIncludeラッパーで確認した。背景色の透過設定も確認した。
 
@@ -61,11 +63,13 @@ GUIの `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` を明示する。
 - [Microsoft: Windowsの配色設定](https://learn.microsoft.com/en-us/windows/apps/develop/settings/settings-common#personalization---colors): アプリ配色とシステム配色のレジストリ値は別々。確認日: 2026-11-29。
 - [W3C: 相対輝度とコントラスト](https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum.html): sRGBの相対輝度と白黒のコントラストの計算。確認日: 2026-11-29。
 
-2026-12-02に、クイック設定を開いたまま更新しても4台の日付GUIを維持すること、各GUIの所有者とマウスのヒットテスト先が対応するタスクバーであることを確認した。GDI+の描画は透明な背景と半透明の字形の縁を生成した。実機の4台はいずれもDPI 144で、異なるDPIの混在は今回の実機試験に含まれない。
+2026-12-02の版では、クイック設定を開いたまま更新しても4台の日付GUIを維持し、各GUIの所有者とマウスのヒットテスト先が対応するタスクバーであることを確認した。GDI+の描画は透明な背景と半透明の字形の縁を生成した。実機の4台はいずれもDPI 144だった。
+
+2026-12-05に、所有関係を外した版で、4台の日付GUIが所有者なしで対応するタスクバーの前面にあることを確認した。対象スクリプトのウィンドウに表示・デバイス構成の通知を送る合成検証では、更新処理中に通知が届いた場合も時計を再検出した。実際の再接続、切替にかかる時間、異なるDPIの混在は未計測。
 
 ## 再検証
 
-- `WinGetList()` は前面から背面の順なので、GUIが対応タスクバーより先にあることを確認する。
+- `GetWindow(GW_HWNDPREV)` で対応タスクバーから前面をたどり、日付GUIが見つかることを確認する。
 - `WinGetPos()` でGUIが対応タスクバーの矩形内にあることを確認する。
 - GUIの可視状態、テキストの存在、応答と、実際にユーザーから見える状態を区別する。
 
@@ -74,4 +78,6 @@ GUIの `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` を明示する。
 確認日: 2026-10-26。
 
 - [Microsoft: SetWindowPos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos): HWND_TOPMOSTとSWP_NOACTIVATEなどの定義。
-- [AutoHotkey: WinGetList](https://github.com/AutoHotkey/AutoHotkeyDocs/blob/v2/docs/lib/WinGetList.htm): 前面から背面への列挙順。
+- 別スレッドの所有関係が入力キューを暗黙に結合する。確認日 2026-12-05。 [Microsoft: Cross-process owner/owned window relationships](https://devblogs.microsoft.com/oldnewthing/20130412-00/?p=4683)
+- `GW_HWNDPREV` は指定ウィンドウより前面のウィンドウのHWNDを返す。確認日 2026-12-05。 [Microsoft: GetWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindow)
+- 解像度が変わったときに `WM_DISPLAYCHANGE` が送られる。確認日 2026-12-05。 [Microsoft: WM_DISPLAYCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-displaychange)

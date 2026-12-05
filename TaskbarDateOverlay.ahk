@@ -23,10 +23,62 @@ if !DllCall("SetThreadDpiAwarenessContext", "ptr", -4, "ptr")
 
 StartGdiplus()
 DateOverlays := Map()
-UpdateDate()
-SetTimer(UpdateDate, 1000)
+DisplayChangeGeneration := 0
+Thread "Interrupt", 0
+OnMessage(0x007E, ScheduleDisplayRefresh) ; WM_DISPLAYCHANGE
+OnMessage(0x0219, OnDeviceChange) ; WM_DEVICECHANGE
+SetTimer(RefreshDateOverlays, -1)
 
-UpdateDate() {
+ScheduleDisplayRefresh(*) {
+    global DisplayChangeGeneration
+
+    DisplayChangeGeneration += 1
+    SetTimer(RefreshDateOverlays, -150)
+}
+
+OnDeviceChange(event, *) {
+    ; DBT_DEVNODES_CHANGED / DBT_CONFIGCHANGED。解像度が同じ再接続にも対応する。
+    if (event = 0x0007 || event = 0x0018)
+        ScheduleDisplayRefresh()
+}
+
+RefreshDateOverlays() {
+    global DateOverlays, DisplayChangeGeneration
+    static previousGeneration := 0, previousLayout := ""
+
+    generation := DisplayChangeGeneration
+    try {
+        layout := ""
+        ; 構成変更中はモニターの列挙が途中で失敗し得る。次の更新で再取得する。
+        try layout := GetDisplayLayout()
+        displayChanged := generation != previousGeneration || (layout != "" && layout != previousLayout)
+        if displayChanged {
+            for , overlay in DateOverlays
+                overlay.Clock := 0
+        }
+        previousGeneration := generation
+        if layout != ""
+            previousLayout := layout
+
+        UpdateDate(displayChanged)
+    } finally {
+        ; 更新中に来た通知は処理済みにせず、終了後に短い間隔で再試行する。
+        SetTimer(RefreshDateOverlays, -1000)
+        if DisplayChangeGeneration != generation
+            SetTimer(RefreshDateOverlays, -150)
+    }
+}
+
+GetDisplayLayout() {
+    layout := MonitorGetPrimary()
+    Loop MonitorGetCount() {
+        MonitorGet(A_Index, &left, &top, &right, &bottom)
+        layout .= "|" MonitorGetName(A_Index) ":" left "," top "," right "," bottom
+    }
+    return layout
+}
+
+UpdateDate(displayChanged) {
     global DateOverlays, DATE_FORMAT, DATE_WIDTH, CLOCK_GAP, DATE_X_OFFSET
 
     taskbars := []
@@ -54,14 +106,21 @@ UpdateDate() {
 
         seen[taskbar] := true
         if !DateOverlays.Has(taskbar)
-            DateOverlays[taskbar] := CreateDateOverlay(taskbar)
+            DateOverlays[taskbar] := CreateDateOverlay()
         overlay := DateOverlays[taskbar]
 
+        taskbarLayout := tx "," ty "," tw "," th "," dpi
+        if overlay.TaskbarLayout != taskbarLayout {
+            overlay.Clock := 0
+            overlay.TaskbarLayout := taskbarLayout
+        }
         clockRect := GetClockRect(taskbar, overlay)
         ; 時計が取得できない場合は誤った場所へ表示せず、次回再検出する。
-        if !clockRect || clockRect.x < tx || clockRect.y < ty
+        if !clockRect || clockRect.w <= 0 || clockRect.h <= 0
+            || clockRect.x < tx || clockRect.y < ty
             || clockRect.x + clockRect.w > tx + tw
             || clockRect.y + clockRect.h > ty + th {
+            overlay.Clock := 0
             overlay.Window.Hide()
             overlay.Bounds := 0
             continue
@@ -96,9 +155,14 @@ UpdateDate() {
             RenderDateOverlay(overlay, overlayWidth, overlayHeight)
             overlay.RenderKey := renderKey
         }
-        overlay.Window.Show("x" x " y" y " w" overlayWidth " h" overlayHeight " NoActivate")
-        overlay.Bounds := {left: x, top: y, right: x + overlayWidth, bottom: y + overlayHeight}
-        BringOverlayToFront(overlay)
+        bounds := overlay.Bounds
+        if displayChanged || !bounds || bounds.left != x || bounds.top != y
+            || bounds.right != x + overlayWidth || bounds.bottom != y + overlayHeight
+            || !DllCall("IsWindowVisible", "ptr", overlay.Window.Hwnd) {
+            overlay.Window.Show("x" x " y" y " w" overlayWidth " h" overlayHeight " NoActivate")
+            overlay.Bounds := {left: x, top: y, right: x + overlayWidth, bottom: y + overlayHeight}
+        }
+        BringOverlayToFrontIfNeeded(overlay.Window.Hwnd, taskbar)
     }
 
     removed := []
@@ -112,11 +176,22 @@ UpdateDate() {
         DateOverlays.Delete(taskbar)
 }
 
-BringOverlayToFront(overlay) {
-    ; HWND_TOPMOST=-1, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE=0x13
-    if !DllCall("SetWindowPos", "ptr", overlay.Window.Hwnd, "ptr", -1,
-        "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
-        throw OSError(A_LastError, -1, "SetWindowPos")
+BringOverlayToFrontIfNeeded(overlayHwnd, taskbar) {
+    ; GW_HWNDPREV=3。走査中に順序が変わることがあるため、同じ HWND に戻ったら次回に任せる。
+    hwnd := overlayHwnd
+    visited := Map(hwnd, true)
+    while hwnd := DllCall("GetWindow", "ptr", hwnd, "uint", 3, "ptr") {
+        if visited.Has(hwnd)
+            return
+        if hwnd = taskbar {
+            ; HWND_TOPMOST=-1, SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE=0x13
+            if !DllCall("SetWindowPos", "ptr", overlayHwnd, "ptr", -1,
+                "int", 0, "int", 0, "int", 0, "int", 0, "uint", 0x13)
+                throw OSError(A_LastError, -1, "SetWindowPos")
+            return
+        }
+        visited[hwnd] := true
+    }
 }
 
 MeasureTaskbarLuminance(taskbar, left, width, top, bottom, overlayBounds) {
@@ -216,8 +291,9 @@ GetClockRect(taskbar, overlay) {
             ; 実機の時計には専用HWNDがなく、SystemTrayIconも他のボタンと共通。
             ; 現在の日本語環境と英語環境の時計ラベルで識別する。
             if RegExMatch(element.Name, "^(時計|Clock)(?:\s|$)") {
+                location := element.Location
                 overlay.Clock := element
-                return element.Location
+                return location
             }
         }
     }
@@ -395,20 +471,20 @@ CheckGdiplus(status, operation) {
         throw Error(operation " failed with GDI+ status " status, -2)
 }
 
-CreateDateOverlay(taskbar) {
+CreateDateOverlay() {
     global MAX_FONT_SIZE
 
     ; LAYERED + TRANSPARENTで文字部分も含めてクリックを背後へ通す。
     ; WS_EX_LAYERED=0x80000 / WS_EX_TRANSPARENT=0x20 / WS_EX_NOACTIVATE=0x08000000
-    ; 所有ウィンドウは常に所有者より前面に保たれ、クリック後の通知待ちが不要になる。
-    window := Gui("+Owner" taskbar " +AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale",
+    ; Explorer を所有者にすると、別プロセスの入力キューが結合してしまう。
+    window := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x08080020 -DPIScale",
         "TaskbarDateOverlay")
     window.MarginX := 0
     window.MarginY := 0
     window.SetFont("s" MAX_FONT_SIZE " w400", "Segoe UI")
     ; フォントの設定・計測用。表示はアルファ付きビットマップで行う。
     text := window.AddText("Hidden vOutlinedDate x0 y0 w1 h1", "")
-    return {Window: window, Text: text, Clock: 0, LayoutKey: "", RenderKey: "", Fits: false,
+    return {Window: window, Text: text, Clock: 0, TaskbarLayout: "", LayoutKey: "", RenderKey: "", Fits: false,
         FontSize: 0, TextWidth: 0, TextHeight: 0, TextColor: 0,
         SampledTextColor: "", Bounds: 0}
 }
