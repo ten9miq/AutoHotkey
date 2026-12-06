@@ -1,15 +1,17 @@
 ---
 type: investigation
-status: superseded
-summary: "Shift中のIMEモード自動補正を撤回し、無変換と半角／全角の基本操作を修正した"
+status: current
+summary: "英字を無変換で半角確定すると次のShift英字も半角になる。数字だけの半角確定では英字幅を引き継ぐ"
 tags: "ime, shift, ascii, fullwidth, halfwidth, muhenkan, composition, tsf, sakura, input-context"
 paths: "無変換・半角全角キーIME制御.ahk, GoogleIME風入力モード表示.ahk, experiments/ime-shift-preflight/, experiments/sakura-tsf/"
-last_verified: "2026-11-26"
-verified_commit: "41df01d"
+last_verified: "2026-12-06"
+verified_commit: ""
 freshness: version-sensitive
 ---
 
 # 新しいMicrosoft IMEのShift英字幅と補正の限界
+
+現在の常駐処理は、未確定の英数字を無変換1回で半角にする。メモ帳・Braveの先頭英字を自動で打ち直す機能は2026-12-06に撤去した。アプリ共通の無変換操作については「無変換で半角を選んだ後のShift英字幅」を参照。
 
 2026-11-23にShift入力の自動補正と常時監視、表示連携を撤回した。無変換キーの現行動作は `無変換・半角全角キーIME制御.ahk` の `HandleMuhanKey` を参照。メモ帳ではトップレベルウィンドウと編集欄のIME状態が食い違ったため、編集欄の状態を確認し、1回目にF10、連続する2回目にIMEオフを実行するようにした。
 
@@ -82,6 +84,26 @@ Shift解放後のひらがな復帰と、Enterを挟まないABC→kaによるAB
 再現とチェック結果は`experiments/ime-shift-preflight/mode-watch-results-2026-11-18.json`。
 
 ## 再現条件と確認した事実
+
+2026-12-06、新Microsoft IMEの専用Win32 Editで、Shift+A → F9 → Enterで確定した「Ａ」を残し、次のShift+Wと小文字ordを比較した。以下はAutoHotkeyのSendEventによる自動打鍵で、入力中の文字列をIMMから読み取った結果。
+
+| 「Ａ」確定後、次の語を入力する前の操作 | 次の未確定先頭 | 次の未確定語 | Enter後の欄全体 |
+|---|---|---|---|
+| そのまま | Ｗ | Ｗｏｒｄ | ＡＷｏｒｄ |
+| Shift+X → F10 → Escを2回 | Ｗ | Ｗｏｒｄ | ＡＷｏｒｄ |
+| Shift+X → F10 → Enter → Backspaceを1回 | W | Word | ＡWord |
+
+全条件で次の語の確定前はIME ONだった。半角で仮確定したXを直後に削除すると、既存の全角文字を保ったまま、次の英単語を先頭から半角で入力できた。他のアプリや、Enterが送信操作になる欄での自動適用は検証していない。
+
+### 専用Editでの自動化と外部アプリに残る競合
+
+`experiments/ime-shift-preflight/commit-probe.ahk` を明示起動すると、専用の標準複数行Editで対照試験と自動補正を行う。半角未確定のXを読み取ったあと、同じ入力スレッドから `ImmNotifyIME(CPS_COMPLETE)` で仮確定し、本文とキャレットで確認したXだけを範囲指定で消す。次の英字の幅、未確定文字列、IMEのオンを照合する。[ImmNotifyIME](https://learn.microsoft.com/en-us/windows/desktop/api/Imm/nf-imm-immnotifyime)
+
+別プロセスの標準Editでは `WM_GETTEXT` が未確定文字を返さず、Enter前後の本文とキャレットの差から確定を検出できた。試作で物理相当の `Shift+X → F10 → Enter` を一続きに送り、該当位置にASCIIのXだけが追加されたと確認できた場合に `EM_SETSEL` と `EM_REPLACESEL` で除去した。`ControlSend` はIMEを経ずにXを直接確定し、Enterは改行になった。`WM_UNDO` は直前に確定した全角英字まで消した。[EM_REPLACESEL](https://learn.microsoft.com/windows/desktop/Controls/em-replacesel)
+
+外部試作は、F9での確定、全角を引き継いだＢのF9なしの確定、文中での確定、通常の半角確定と空欄時のEnter、Enter押下中のフォーカス移動を、専用の別プロセスで確認した。Enter後31msでShift+Wを送った試行は、`ＡWord` になった回と、Xの回収が新しい未確定入力を取り消して `Ａおｒｄ` になった回があった。EnterとShift+Wを間隔なしで送った試行では、補正を見送り、仮文字なしで全角の `Ｗｏｒｄ` が未確定になった。入力を取りこぼす条件があるため、この外部試作は常駐スクリプトから除いた。
+
+現行のメモ帳の専用タブでは `RichEditD2DPT` の `WM_GETTEXT` と `EM_GETSEL` が、F9で全角Ａになった未確定時とEnter後に同じ値を返した。CRLFを含む取得本文と選択位置の数え方も異なったため、標準Editの判定を適用しない。Braveやサクラエディタの編集欄、送信フォームも対象外。
 
 - ユーザーが「IME ONで英字入力→F9やスペース／変換キーで全角へ変換→確定→次のShift英字」で全角化する条件を見つけた。
 - 従来の詳細設定で英字は「前回の変換結果に従う」と表示された。前回の英字幅の引継ぎと整合するが、内部学習データの仕組みまで確定したわけではない。
@@ -162,7 +184,118 @@ IME標準のShift+無変換も、空のひらがな9からはON・8になり、�
 IME ONと全体の変換対象は保てる例があったが、既に入力された先頭の全角文字を半角へ直す操作にはならなかった。
 モードの読戻し0／16は、文字列のすべてが半角である証明ではない。
 
+### 無変換で半角を選んだ後のShift英字幅
+
+2026-12-06、新Microsoft IMEの専用Win32 Editで、メモ帳・Brave用の先頭英字補正が対象外であることを利用し、常駐スクリプトが `sc07B` の押下を処理する通常経路を試した。各条件で英字をいったん全角に変換・確定し、その後の英字入力が全角になる状態を作った。確定本文、未確定文字列、IMEの開閉、変換モードを照合した。
+
+| 操作 | 次のShift+Wから `ord` を入力した結果 |
+|---|---|
+| 全角の英字を確定したまま続行 | `Ｗ` → `Ｗｏｒｄ` が未確定。IME ON・モード8（緑のＡ） |
+| 未確定の全角英単語を無変換1回で `Wide` にしてEnter | 無変換直後は未確定 `Wide`・ON/9。確定後もON/9。次の先頭は `W`、単語全体は `Word` が未確定・ON/0（黒いあ）。その後EnterでON/9に戻り、`ka` は「か」 |
+| 同じ英単語に無変換1回、その直後にEnterを挟まずShift+W | 次の打鍵で `Wide` が確定し、新しい単語は先頭から半角 `Word` が未確定・ON/0 |
+| 未確定の数字だけを無変換で `123` にしてEnter | 数字は半角で確定。次の英字は `Ｗｏｒｄ`・ON/8 |
+
+分離プロファイル・拡張無効の VS Code 1.149.0 のテキストエディタでも、全角のまま確定、英字を無変換1回で半角にして確定、数字だけを半角にして確定の3条件を比較した。Native EditContext の未確定・確定イベントでも、英字を半角に選んだ場合だけ次の `W` と `Word` がON/0になり、Enter後はON/9、次の `ka` は「か」だった。統合ターミナルや別アプリ間での設定の共有範囲はこの試験の対象外。
+
+入力先によらず使う無変換処理は `無変換・半角全角キーIME制御.ahk` の `CanHandleMuhanKey`／`HandleMuhanKey`。ローカルでIME ON・未確定入力と判断される場合に一度の無変換でF10を送る。この操作で選んだ英字幅と、無変換直後のモード値は区別する。F10直後にアプリ側からモード0を強制した結果は「F10による変換」の試験を参照。 [Microsoft IMEのF10の説明](https://support.microsoft.com/ja-jp/windows/hardware/input-devices/microsoft-japanese-ime)
+
+#### 数字だけの無変換で次の英字幅も戻せるか
+
+アプリ別補正の撤去後、新Microsoft IMEの標準Win32 Editで英字を全角確定してから、数字 `１２３` に実際の無変換キーを1回送った。通常動作では `123` が未確定になり、Enterで数字を確定しても、Enterを省いて次の英字を打っても、次の `Shift+W` は未確定の全角 `Ｗ` から始まった（IME ON・モード8）。英単語を無変換で半角にして確定した対照では次の `Word` は先頭から半角で、確定後はIME ON・モード9に戻った。
+
+| 数字の無変換に組み合わせた試験操作 | 新Microsoft IMEで観測した結果 |
+|---|---|
+| 無変換前にモード0を指定 | `123` は未確定・ONでも、EnterでOFF。Enterを省くと次のShift+Wで数字が確定し、そのWは入力されなかった |
+| 数字の確定前にモード9へ戻す | IMEはONを維持し、日本語入力へ戻れたが、次のShift英字は全角 |
+| 無変換直後にモード0または16を指定 | IMEがOFF。モード1ではONを保てたが次のShift英字は全角 |
+| 数字を確定してからモード0を指定 | IMEがOFF |
+| IME標準のShift+無変換を通常の無変換と組み合わせる | 次のShift英字は全角。通常の無変換の直後に送った場合は数字も `１２３` に戻った |
+
+数字だけの操作をきっかけに、IME ONのまま次の英単語を先頭から半角・未確定にするアプリ共通の方法は、この比較では確認できなかった。数値入力の途中で英数モードを強制する処理は常駐版に追加していない。
+
+撤去後の常駐版を使ってメモ帳とBraveでも確認した。以前はBrave側の補正が働く左60文字の文末でも、最初の `Ｗｉｄｅ` は自動補正されず、無変換1回で半角 `Wide`、Enter後の次の `Word` は先頭から半角・未確定、確定後はIME ON/9になった。
+
 ### 入力途中のF10
+
+#### 先頭1文字を未確定のまま打ち直す比較（2026-12-06）
+
+新Microsoft IME・専用Win32 Editで、あらかじめ英字を全角の `Ａ` として確定した。次の Shift+W で未確定 `Ｗ` ができた状態で、既定IMEウィンドウに `IMC_SETCONVERSIONMODE` を送りモード8から0に切り替えた。各試行で、確定本文と未確定文字列、IMEの開閉を別々に取得した。
+
+| モード0への切替後の操作 | 結果 |
+|---|---|
+| Backspaceで未確定 `Ｗ` を消してから Shift+W | 消去直後にIME OFF。半角 `W` は直接確定し、単語の先頭を未確定にできなかった |
+| Shift+Wで `ＷW` → 左 → Backspace → 右 → `ord` | カーソルが2から1に移ったことを照合して古い `Ｗ` だけを消去。本文 `Ａ`・未確定 `Word`・IME ON。モード9に戻してEnterで `ＡWord` が確定し、次の `ka` は未確定の「か」 |
+| 同じ打ち直しの後、モード9に戻して F9 → Enter | `Word` 全体が未確定 `Ｗｏｒｄ` に変換され、本文は `ＡＷｏｒｄ`。IMEはONのまま |
+
+この方法は同じ実入力文字を1回多く打ち、その元の全角文字を未確定範囲から消す。仮文字の確定は不要。表は待機を入れた合成打鍵の結果で、実打鍵の割り込み、途中カーソル、別の未確定文節がある場合の自動補正は含まない。
+
+メモ帳の専用ファイルと Brave 158.1.100.62 の分離プロファイル内のローカル入力欄でも、`ＷW` の中間にカーソルがあることを照合してから Backspace を送ると、上表と同じ `ＡWord` になった。両アプリで、モード9に戻した後の F9 は `Word` 全体を `Ｗｏｒｄ` に変換し、Enter 後は IME ON、次の `ka` は未確定の「か」だった。Brave では Enter 後も UI Automation が古い未確定範囲を返し、試験ページの `compositionend` で確定を照合した。任意のWebページで UI Automation の値だけから Backspace を送る根拠には使えない。
+
+#### 撤去したメモ帳専用補正と当時のBraveの未解決条件
+
+メモ帳の `RichEditD2DPT` では、空の未確定範囲から始まった全角英字1文字とその位置を確認し、半角英数に切り替える。先頭に戻ってから同じ半角英字を挿入し、`WＷ` の中間にキャレットがある場合に IME の `Ctrl+G` で右の全角1字を消す。既存本文を編集中の通常の Delete／Backspace は送らない。メモ帳に限定して `lib/ImeShiftAscii.ahk` に実装した。
+
+処理中の後続キーは保留し、英字が未確定語に入ったことを確認してから、Enter や F9 の前にひらがなに戻す。低レベルフックでキー配送を止めても OS が報告する Shift の状態は先に進むことがあった。単一の `SendInput` で Shift の解放から Enter までを送った試験では、非同期状態だけを使うと `Word` が `WORD` になり、Enter でも確定しなかった。フックで受けた Shift の押下・解放を順番に追跡し、配送側の状態も別に保持して解消した。メモ帳で `ＡWord`、連続大文字 `ＡWXY`、F9 全体変換 `ＡＷｏｒｄ`、確定後の IME ON と次の「か」を合成打鍵で照合した。 [LowLevelKeyboardProc](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc)・[SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
+
+Brave 158.1.100.62 の標準起動では、最初の `GetFocusedElement` がページ内入力欄の未確定範囲を返さない試行があった。分離プロファイルで先にレンダラーの HWND を `ElementFromHandle` から読み、ローカルtextareaに TextPattern／TextEdit の両方が出ることを確認した。レンダラーを読み取り可能にしても、確定済み範囲の鮮度の問題は残る。 [Chromiumのウィンドウのアクセシビリティ取得](https://chromium.googlesource.com/chromium/src/%2B/HEAD/content/browser/renderer_host/legacy_render_widget_host_win.cc)
+
+Brave のテストページが `WＷ` の直後に入力欄を blur して同じ欄に focus すると、DOM の `compositionend` 後も UIA は `WＷ` とその中間のキャレットを返し、IME も ON・モード0のままだった。先行試作は `Ctrl+G` をブラウザの検索に送る場合があった。別プロセスの C++ UIA クライアントは `Composition` と `CompositionFinalized` を同じ欄へ登録できたが、この blur 試験では更新通知のみ届いた。ページの capture リスナーで未確定でない `Ctrl+G` を抑止すると検索は開かず、確定済みの `ＡWＷ` は残った。ブラウザ側で確定世代、入力欄、重複の安全な処理まで照合できる方式を再検討する。Brave 向けの外部キー補正は常駐の対象外とした。 [UI Automationの未確定・確定通知](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationcoreapi/nf-uiautomationcoreapi-uiaraisetextedittextchangedevent)
+
+#### Braveで半角を追加する前に読み取れる情報
+
+2026-12-06、拡張なしの分離Braveのtextareaで、既に入力された全角 `Ｗ` がまだ未確定かを調べた。ページの `compositionend` は観測の正解ラベルとしてのみ使った。UIAの `GetActiveComposition` と `GetConversionTarget` はChromium内で同じ保存範囲を使い、確定後にも同じ表示を返す例がある。Shift保持で同じ欄へ即時blur/refocusした場合、DOMで確定した11ms後のサンプルでもIME ON・モード8・UIAの `Ｗ`・末尾カーソルがそろった。 [Chromiumの範囲キャッシュ](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/ui/accessibility/platform/ax_platform_node_win.cc)
+
+別経路として、Braveのトップレベルウィンドウに `WM_IME_REQUEST / IMR_DOCUMENTFEED` を送り、`lParam=0` で必要バッファサイズだけを取得した。Chromiumは対象範囲の前後を各20 UTF-16単位まで含める。32バイトのヘッダーと両側20単位があると、選択なしで未確定1文字なら114バイト、確定・選択なしなら112バイトになる。実測でもこの差が出た。短文では未確定時36バイト、通常のEnter確定と同一欄へのblur/refocus後は0だったが、0/正値は一般的な確定/未確定フラグではない。長文の確定後も112を返した。 [Microsoftの長さ照会仕様](https://learn.microsoft.com/en-us/windows/win32/intl/imr-documentfeed)・[ChromiumのOnDocumentFeedとOnReconvertString](https://github.com/chromium/chromium/blob/main/ui/base/ime/win/input_method_win_base.cc)
+
+長文中央の追試では同じ入力欄・同じ位置と、選択範囲が空であることを照合した。さらに `IMR_RECONVERTSTRING` のNULL長さ照会を組み合わせた。確定済み1文字を選択した場合も `IMR_DOCUMENTFEED` は114になったが、再変換照会は34、UIAの選択範囲も非空だった。以下の数値は `(DOCUMENTFEED, RECONVERTSTRING)` のバイト数で、この位置・Brave版での結果。
+
+| 条件 | 外部AHKでの判定と送信結果 | 本文・IME |
+|---|---|---|
+| 全角1文字が未確定のまま | `Ｗ` が(114,0)。モード0で半角追加の直前にも再照合。追加後は `WＷ` が(116,0)でカーソル中間。元の `Ｗ` だけを消した | `Word` 全体が未確定(120,0)。Enter後は前後の本文を保持し、IME ON・モード9、DOCUMENTFEED 112 |
+| 半角の追加前にページが確定 | モード0・UIAの `Ｗ` が残っても(112,0)。追加0、削除0 | 元の全角 `Ｗ` のみ |
+| 半角の追加直後にページが確定 | UIAの `WＷ` と中間カーソルが残っても(112,0)。追加1、削除0 | 二文字 `WＷ` が確定済みで残った |
+
+この3例は `--force-renderer-accessibility` 付きの分離Braveで試した。競合ケースは、照合より前にページ側の確定を起こすため、試験側に待機を入れた。UIAの確定通知は登録に成功してもこの試験バッチで0件、再フォーカスの通知もこの競合を識別できなかった。二種類のNULL照会は互いにも後続のキー送信にも同期していない。短い入力欄への数値の流用、読み取りと打鍵の間に確定が起きないとの仮定は不可。拡張・常駐版の変更は行わなかった。 [再変換の長さ照会](https://learn.microsoft.com/en-us/windows/win32/intl/imr-reconvertstring)
+
+#### Braveで既に確定した `WＷ` の1文字を回収する試験
+
+2026-12-06、アクセシビリティを有効にした拡張なしの分離Braveの長文textareaで、半角を追加した直後にページが同じ欄をblur/refocusし、`WＷ` が確定した状態を作った。専用欄の内容が安定している正例だけで削除した。DOMの記録は成否判定用で、AHKの照合には使っていない。
+
+- 確定後、確定前の本文に予想した半角1字だけを追加した全文、同じ入力欄、選択なし・カーソル175、IME ON/9、長さ照会112/0を確認。UIAのキャレット範囲を複製して右端を1文字広げ、範囲 `[175,176)` が右側の `Ｗ` だけを含むことを確認した。このオフセットと照会サイズはこの欄の値。
+- 範囲を選択した後も本文・選択した1字と両端が同じで、長さ照会114/34、フォーカスと値の変更通知に増加がないことを再照合した。Deleteを1回送るとテストページがこの範囲の削除を記録し、本文は382から381 UTF-16単位になった。期待した全文と一致し、IMEはON/9だった。
+- 一方、ページが確定済み `Ｗ` を `Ｚ` に変更してから `Ｗ` に戻すと、本文・文字・オフセット・再変換照会の比較はすべて通った。今回は値変更通知の増加で見送った。読み取った現在の文字列だけでは、最初に入力した文字と後から同じ位置に書かれた同じ文字は区別できない。
+
+- 遅延選択の試験では、`Ｗ` の選択を一度確認した後にページが選択を文頭の `p` に移した。全文と入力欄は同じ、IME ON/9、再変換サイズ34で、監視していたOS通知件数は5のまま。選択を再読取りすると `[0,1)` の `p`、DOCUMENTFEEDは74。削除を送らず、当初の照合だけで送った場合の削除対象が別の文字になっていたことを確認した。
+
+UIA TextRangeは範囲を選択できるが、その範囲に対する「同じ状態の場合だけ削除」という編集操作を提供しない。選択・検査と実際のキー処理の間に別の選択やフォーカス変更が届く場合の自動回収には使えない。 [MicrosoftのTextRange.Select](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationtextrange-select)・[UI Automationテキストモデルの編集制約](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-understandingtheuiautomationtextobjectmodel)
+
+#### 撤去したBrave専用補正の動作と試験結果
+
+`lib/ImeShiftAscii.ahk` のBrave経路では、レンダラーのHWNDからUIAを要求する。標準起動ではWin32のフォーカスがトップレベルHWNDになる試行があるため、その場合は表示中のレンダラー子ウィンドウを探す。レンダラー下の編集欄とデスクトップが報告するUIAフォーカスが一致する場合に進む。拡張、アクセシビリティ強制起動フラグ、スクリーンリーダー設定の変更は常駐の前提にしない。
+
+編集欄、フォーカス、選択なしのカーソル位置、全文、新しく挿入された1字の位置を照合する。元の打鍵前にDOCUMENTFEEDが0の場合は、その値から未確定の有無を判断せず、ユーザーの元のShift打鍵を配送する。追加と削除の前には、新しい未確定範囲の予測バイト数と、同じ位置で確定済みだった場合の予測バイト数が異なることを要求する。実測DOCUMENTFEEDが未確定側の値、RECONVERTSTRINGが0、IMEがONで予定のモードであるときに進む。左側に20 UTF-16単位を確保できない場合や、UIAの本文とValueが一致しない場合は補正しない。
+
+| 対象位置 | 手順と区別に使うサイズ |
+|---|---|
+| 右側にも20 UTF-16単位以上 | 左に半角を加えた `WＷ` の中間で116を確認し、IMEのCtrl+Gで右の全角1字を消す。削除前の確定サイズは112。 |
+| 文末付近 | 右に半角を加え、`ＷW` の中間でIMEのCtrl+Hを使う。実際の文末では最初の全角が74、2字の未確定が76、中間で確定済みなら74。最初の全角の左側までカーソルを先に戻すと、未確定と確定の値が同じになるため、文末では追加を先に行う。 |
+
+標準起動・分離プロファイルのBrave 158.1.100.62の専用textareaで、同じ欄の全角確定に続けて入力した。DOMの未確定更新で `Ｗ → WＷ → W` と、文末の `Ｗ → ＷW → W` を読み取り、どちらも `Word` 全体が未確定になり、Enter後もIMEがONと確認した。単一のSendInputで後続の英字とEnterまでを送る文中試験も通った。
+
+ページが半角追加の直後に確定した試験では、文中の `WＷ` と文末の `ＷW` が確定済みのまま残った。検索や履歴は開かず、次の `ka` は未確定の「か」だった。文末でページが確定と同時にカーソルを前へ戻してサイズが76になった場合も、位置の照合により削除を送らなかった。最初の全角の直後と、次に半角を入れる直前にページが確定した試験では半角を追加しなかった。左側が20単位未満の場合、IME OFFの場合、別欄へ移った場合も補正を送らないことを確認した。
+
+独立した読み取りとキー配送は別操作なので、照合後にページが状態を変える余地は残る。確定済みの `WＷ`／`ＷW` を回収するDeleteやBackspaceは常駐版で送らない。
+
+#### F10による変換
+
+2026-12-06、新Microsoft IMEの専用Win32 Editで「先頭だけ半角変換してからモード0へ切替」を実測した。どちらも全角「Ａ」を確定した直後にShift+Wを打ち、本文「Ａ」・未確定「Ｗ」を照合してから開始した。モード変更は編集欄の既定IMEウィンドウへの `WM_IME_CONTROL / IMC_SETCONVERSIONMODE` で行った。
+
+| 操作 | モード変更の55ms後 | 続けて `ord` を打った時点 |
+|---|---|---|
+| モード0へ変更 | ON・未確定 `Ｗ` | ON・未確定 `Ｗord`。F9は単語全体に作用したが、EnterでOFFになった |
+| F10で未確定 `W` を確認してからモード0へ変更 | OFF・本文 `ＡW`・未確定なし | OFF・本文 `ＡWord`・未確定なし。F9で単語を再変換できなかった |
+
+この比較では仮文字を挿入していない。最終表示だけが半角でも、先頭がすでに確定してIMEが閉じている場合を成功としない。専用欄への自動打鍵であり、他アプリに一般化しない。
 
 F10は未確定文字列の変換であり、将来の文字幅を固定する設定ではない。
 先頭文字だけにF10を送ると、その文字だけ後続の変換対象から外れるとのユーザー報告があった。
@@ -347,6 +480,20 @@ AutoHotkey v2.0.31の`C:/Users/ruin_/AppData/Local/Programs/AutoHotkey/v2/AutoHo
 元の対象を絶対パスでIncludeし、100msで終了する一時ラッパーを`/ErrorStdOut`付き実行。終了コード0、一時ファイル削除。
 `git diff --check`成功。対象のみ`/restart`でリロードし、対象パスの1プロセス、応答中・起動継続を確認した。
 他の常駐AHKや表示スクリプトは再起動していない。元に戻したことは、今回のShift英字問題を解決したという意味ではない。
+
+## サクラ・メモ帳・Braveで仮文字を使わず共通化する境界
+
+サクラの入力スレッド内で動くプラグインが空の入力コンテキストを再作成できても、別の入力方式を使う編集欄で同じ結果になるとは限らない。Chromium は TSF の文書マネージャーとテキストストアを持つ。Windows 版 Brave のブラウザ拡張から Windows の IME を実装する手段として `chrome.input.ime` は利用できない。 [ChromiumのTSF実装](https://chromium.googlesource.com/chromium/src/%2B/9a9f2e53349c9eb250b01ab41ceb32116bdc0c47/ui/base/ime/win/tsf_bridge.cc)・[拡張APIの対象OS](https://developer.chrome.com/docs/extensions/reference/api/input/ime)
+
+Windows TSF の `ITfKeyTraceEventSink` はキーのフィルタリングより前に通知を受けられる。これは Shift の押下を知る根拠で、Microsoft IME の英字幅の引継ぎを消せる根拠にはならない。補助サービスを試作する場合は、既存 IME と共存して各対象アプリの入力スレッドで動くこと、Shift 単独で本文や未確定範囲を変更しないこと、次の英字が半角で一つの未確定語になることを別々に検証する。独自 IME として TSF に登録して自分で英字の未確定範囲を所有する構成では、入力幅を決めるのは選択されたその IME になる。 [事前通知の仕様](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itfkeytraceeventsink)・[Windows IMEの実装要件](https://learn.microsoft.com/en-us/windows/apps/design/input/input-method-editor-requirements)
+
+既製の Google 日本語入力には「シフトキーでの入力切替＝英数字」と、英字の「変換前文字列＝半角」の組み合わせがある。前者は Shift と英字を入力したときの動作で、Shift 単独押下時からのモード変更は保証しない。Mozc の公開実装は英字を未確定文字列へ追加する前に一時入力モードを選び、テストでは大文字から続けた小文字も半角の同じ未確定範囲に入る。公開実装は Windows 製品版の各アプリでの動作確認とは区別する。 [Google日本語入力の入力補助](https://support.google.com/ime/japanese/answer/166767?hl=ja)・[Mozcの実装](https://github.com/google/mozc/blob/master/src/composer/composer.cc)・[Mozcのテスト](https://code.googlesource.com/mozc/%2B/HEAD/src/composer/composer_test.cc)
+
+2026-12-06の実機では Google 日本語入力 3.35.6350.0 の32/64ビット DLL はインストール済みだったが、Windows のユーザー入力方式一覧は Microsoft IME のみで、Google の言語プロファイルは無効だった。日本語入力の専用64ビットプロセスで `ITfInputProcessorProfileMgr::ActivateProfile` をプロセス限定で試した結果は `E_FAIL`。前後で有効なキーボードは Microsoft IME のままだった。インストール済みという事実だけで、この構成での3アプリ実入力を確認済みとはしない。 [ActivateProfileのフラグとユーザー登録](https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfinputprocessorprofilemgr-activateprofile)
+
+専用64ビット Win32 Edit の所有スレッドで Microsoft IME をオンにし、TSF の `ITfKeyTraceEventSink` を実際に登録・解除できた。試験用打鍵で Shift 単独は TSF の down 通知 → 編集欄の down → TSF の up 通知 → 編集欄の up。Shift+W は Shift の通知 → 編集欄の Shift → W の通知 → 編集欄の `VK_PROCESSKEY` → `WM_IME_STARTCOMPOSITION` の順だった。通知試験の未確定 `W` は全角英字の履歴を事前に作った場合の幅リセットを意味しない。これは試験アプリ自身で登録した結果で、メモ帳や Brave のスレッドへの外部登録を実証したものでもない。
+
+同じ専用 Edit で先に `Ａ` を全角確定し、対照で次の未確定語が `Ｗｏｒｄ` になることを確認した。補正側では Shift 通知時に IME ON・ひらがなモード9・未確定0を確認し、新しい HIMC の作成、関連付け、モードと開閉状態の設定に成功した。Shift と W を続けた場合も、キーの間に420msのタイマー周期を挟んだ場合も、最初の未確定文字は `Ｗ`（U+FF37）だった。後者は W の事前通知でも新HIMC・ON・モード9・未確定0を確認した。先頭の受入条件に失敗したため補正側の後続文字・F9は試験を中止。元HIMC復帰と試験用HIMC破棄に成功。この条件の失敗だけで全アプリ内実装が不可能とは断定しない。
 
 ## 根拠と再調査条件
 
