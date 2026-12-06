@@ -105,7 +105,7 @@ OnPhysicalKeyDown(inputHook, virtualKey, scanCode) {
         if HasLikelyImeText(hwnd)
             AdvanceImeCancelDepth(hwnd)
     } else if IsTextInputKey(virtualKey) && !IsCommandModifierDown()
-        TrackImeTextInput(WinExist("A"), isRepeat)
+        TrackImeTextInput(WinExist("A"), virtualKey, isRepeat)
 }
 
 OnPhysicalKeyUp(inputHook, virtualKey, scanCode) {
@@ -114,11 +114,13 @@ OnPhysicalKeyUp(inputHook, virtualKey, scanCode) {
         LastKeyDownVk := 0
 }
 
-TrackImeTextInput(hwnd, isRepeat := false) {
+TrackImeTextInput(hwnd, virtualKey, isRepeat) {
     global ImeTextInputCount, ImeTextInputHwnd, ImeCancelDepth, ImeBackspaceFocus
     ; リピート中は同一ウィンドウのIME状態が不変なのでクロスプロセス問い合わせを省く
     if !(isRepeat && ImeTextInputHwnd = hwnd && ImeTextInputCount > 0) {
-        if !IME_GetOpenStatusCached(GetFocusedHwnd(hwnd))
+        isDigit := (virtualKey >= 0x30 && virtualKey <= 0x39 && !GetKeyState("Shift", "P"))
+            || (virtualKey >= 0x60 && virtualKey <= 0x69)
+        if !IME_GetOpenStatusCached(GetFocusedHwnd(hwnd), isDigit)
             return
     }
     if ImeTextInputHwnd != hwnd {
@@ -351,9 +353,11 @@ IME_GetOpenStatus(hwnd, timeout := 200) {
 }
 
 ; 連打時のクロスプロセス問い合わせを間引くための短時間キャッシュ
-IME_GetOpenStatusCached(hwnd) {
+IME_GetOpenStatusCached(hwnd, refreshIfClosed) {
     global ImeStatusCacheHwnd, ImeStatusCacheValue, ImeStatusCacheTick
+    ; 数字の打鍵では、IMEをオンにした直後に古いOFFで追跡を飛ばすと無変換で全角のまま確定する。
     if ImeStatusCacheHwnd = hwnd && (A_TickCount - ImeStatusCacheTick) < 400
+        && (ImeStatusCacheValue || !refreshIfClosed)
         return ImeStatusCacheValue
     ; 追跡目的の非クリティカル問い合わせなので入力スレッドのブロックを短くする
     status := IME_GetOpenStatus(hwnd, 80)
