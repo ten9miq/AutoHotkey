@@ -5,6 +5,7 @@ Persistent
 
 A_IconTip := "タスクバーの日付表示"
 try TraySetIcon(A_ScriptDir "\tray-icons\taskbar-date.ico")
+A_TrayMenu.Add("日付画像を再送", ResendDateImages)
 
 ; ===== 設定 =====
 DATE_FORMAT := "yy/MM/dd(ddd)"
@@ -40,6 +41,12 @@ OnDeviceChange(event, *) {
     ; DBT_DEVNODES_CHANGED / DBT_CONFIGCHANGED。解像度が同じ再接続にも対応する。
     if (event = 0x0007 || event = 0x0018)
         ScheduleDisplayRefresh()
+}
+
+ResendDateImages(*) {
+    global DateOverlays
+    for , overlay in DateOverlays
+        overlay.RenderKey := ""
 }
 
 RefreshDateOverlays() {
@@ -154,6 +161,11 @@ UpdateDate(displayChanged) {
         if (overlay.RenderKey != renderKey) {
             RenderDateOverlay(overlay, overlayWidth, overlayHeight)
             overlay.RenderKey := renderKey
+        } else {
+            ; Meetの画面共有後などに、表示中の画像が白い矩形へ置き換わり、再送するまで戻らない。
+            ; 発生時の通知がないため、保持した画像を毎回送り直す（再描画はしない）。
+            ; 失敗しても直前の画像が残るので次回に任せる。
+            try PresentDateImage(overlay.Window.Hwnd, overlay.Image)
         }
         bounds := overlay.Bounds
         if displayChanged || !bounds || bounds.left != x || bounds.top != y
@@ -169,6 +181,7 @@ UpdateDate(displayChanged) {
     for taskbar, overlay in DateOverlays {
         if !seen.Has(taskbar) {
             overlay.Window.Destroy()
+            ReleaseDateImage(overlay.Image)
             removed.Push(taskbar)
         }
     }
@@ -350,36 +363,62 @@ MeasureDateText(control, value) {
 }
 
 RenderDateOverlay(overlay, width, height) {
-    hdc := DllCall("gdi32\CreateCompatibleDC", "ptr", 0, "ptr")
-    if !hdc
-        throw OSError()
-    bitmap := 0, oldBitmap := 0
+    image := CreateDateImage(width, height)
     try {
+        PaintDateBitmap(overlay.Text, image.DC, image.Bits, width, height, overlay.TextColor)
+        PresentDateImage(overlay.Window.Hwnd, image)
+    } catch as e {
+        ReleaseDateImage(image)
+        throw e
+    }
+    ; 毎秒の再送で再描画しないよう、表示した画像を次の描画まで保持する。
+    ReleaseDateImage(overlay.Image)
+    overlay.Image := image
+}
+
+CreateDateImage(width, height) {
+    image := {DC: 0, Bitmap: 0, OldBitmap: 0, Bits: 0, Width: width, Height: height}
+    try {
+        image.DC := DllCall("gdi32\CreateCompatibleDC", "ptr", 0, "ptr")
+        if !image.DC
+            throw OSError()
         info := Buffer(40, 0)
         NumPut("uint", 40, "int", width, "int", -height, "ushort", 1, "ushort", 32, info)
-        bitmap := DllCall("gdi32\CreateDIBSection", "ptr", hdc, "ptr", info, "uint", 0,
+        image.Bitmap := DllCall("gdi32\CreateDIBSection", "ptr", image.DC, "ptr", info, "uint", 0,
             "ptr*", &bits := 0, "ptr", 0, "uint", 0, "ptr")
-        if !bitmap
+        if !image.Bitmap
             throw OSError()
-        oldBitmap := DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", bitmap, "ptr")
-        if !oldBitmap
+        image.Bits := bits
+        image.OldBitmap := DllCall("gdi32\SelectObject", "ptr", image.DC, "ptr", image.Bitmap, "ptr")
+        if !image.OldBitmap
             throw OSError()
-        PaintDateBitmap(overlay.Text, hdc, bits, width, height, overlay.TextColor)
-        ; AC_SRC_ALPHAを使い、輪郭も背景に自然に溶け込む半透明画素にする。
-        size := Buffer(8, 0), origin := Buffer(8, 0), blend := Buffer(4, 0)
-        NumPut("int", width, "int", height, size)
-        NumPut("uint", 0x01FF0000, blend)
-        if !DllCall("UpdateLayeredWindow", "ptr", overlay.Window.Hwnd, "ptr", 0,
-            "ptr", 0, "ptr", size, "ptr", hdc, "ptr", origin,
-            "uint", 0, "ptr", blend, "uint", 2)
-            throw OSError(A_LastError, -1, "UpdateLayeredWindow")
-    } finally {
-        if oldBitmap
-            DllCall("gdi32\SelectObject", "ptr", hdc, "ptr", oldBitmap)
-        if bitmap
-            DllCall("gdi32\DeleteObject", "ptr", bitmap)
-        DllCall("gdi32\DeleteDC", "ptr", hdc)
+    } catch as e {
+        ReleaseDateImage(image)
+        throw e
     }
+    return image
+}
+
+ReleaseDateImage(image) {
+    if !image
+        return
+    if image.OldBitmap
+        DllCall("gdi32\SelectObject", "ptr", image.DC, "ptr", image.OldBitmap)
+    if image.Bitmap
+        DllCall("gdi32\DeleteObject", "ptr", image.Bitmap)
+    if image.DC
+        DllCall("gdi32\DeleteDC", "ptr", image.DC)
+}
+
+PresentDateImage(hwnd, image) {
+    ; AC_SRC_ALPHAを使い、輪郭も背景に自然に溶け込む半透明画素にする。
+    size := Buffer(8, 0), origin := Buffer(8, 0), blend := Buffer(4, 0)
+    NumPut("int", image.Width, "int", image.Height, size)
+    NumPut("uint", 0x01FF0000, blend)
+    if !DllCall("UpdateLayeredWindow", "ptr", hwnd, "ptr", 0,
+        "ptr", 0, "ptr", size, "ptr", image.DC, "ptr", origin,
+        "uint", 0, "ptr", blend, "uint", 2)
+        throw OSError(A_LastError, -1, "UpdateLayeredWindow")
 }
 
 PaintDateBitmap(control, hdc, bits, width, height, textColor) {
@@ -486,5 +525,5 @@ CreateDateOverlay() {
     text := window.AddText("Hidden vOutlinedDate x0 y0 w1 h1", "")
     return {Window: window, Text: text, Clock: 0, TaskbarLayout: "", LayoutKey: "", RenderKey: "", Fits: false,
         FontSize: 0, TextWidth: 0, TextHeight: 0, TextColor: 0,
-        SampledTextColor: "", Bounds: 0}
+        SampledTextColor: "", Bounds: 0, Image: 0}
 }
