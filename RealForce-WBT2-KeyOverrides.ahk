@@ -45,6 +45,13 @@ $^PgUp::SendInput "^+{Tab}"
 $^+PgUp::SendInput "^+{Tab}"
 #HotIf
 
+; Googleスプレッドシートのシート移動はAlt+Up/Downに変わり、ブラウザは
+; Ctrl+Shift+PageUp/Downをタブ移動に使う。スプレッドシート表示中だけシート移動へ変換する。
+#HotIf IsGoogleSheetsActive()
+$^+PgUp::SendInput "!{Up}"
+$^+PgDn::SendInput "!{Down}"
+#HotIf
+
 IsTabPageNavigationTarget() {
     global gTabPageNavigationExecutables
 
@@ -66,6 +73,23 @@ IsTabPageNavigationTarget() {
     }
 
     return false
+}
+
+IsGoogleSheetsActive(winTitle := "A") {
+    global gTabPageNavigationExecutables
+
+    try {
+        exe := StrLower(WinGetProcessName(winTitle))
+        title := WinGetTitle(winTitle)
+    } catch {
+        return false
+    }
+
+    if (!gTabPageNavigationExecutables.Has(exe))
+        return false
+
+    ; 例: "名前 - Google スプレッドシート - Google Chrome"
+    return RegExMatch(title, "i)\s-\sGoogle (スプレッドシート|Sheets)(\s-\s|$)") != 0
 }
 
 LaunchCalculator() {
